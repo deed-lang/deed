@@ -888,6 +888,27 @@ fn json_obligations_are_distinguishable_from_diagnostics() {
 // -- paths -----------------------------------------------------------------
 
 #[test]
+fn the_same_file_in_two_spellings_is_checked_once() {
+    let scratch = Scratch::new("spellings");
+    let direct = scratch.write("a.deed", "module a\n\nfn f() -> Int { 1 }\n");
+    let indirect = scratch.path().join(".").join("a.deed");
+
+    let output = run(&[
+        "check",
+        direct.to_str().unwrap(),
+        indirect.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code(&output),
+        0,
+        "one file named two ways is not two modules: {}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(!stdout(&output).contains("DEED3012"), "{}", stdout(&output));
+}
+
+#[test]
 fn a_directory_is_searched_for_deed_files() {
     let scratch = Scratch::new("dir");
     scratch.write("a.deed", "module a\n\nfn f() -> Int { 0 }\n");

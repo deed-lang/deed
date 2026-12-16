@@ -376,9 +376,16 @@ fn collect_module_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         return Err("no `.deed` files found".to_string());
     }
 
-    // Deterministic order, so output can be diffed between runs.
+    // Deterministic order, so output can be diffed between runs. Deduplicate
+    // by the file each path resolves to, not by its spelling: `a.deed` and
+    // `./a.deed` are one file, and handing both to the checker reports a
+    // module declared twice by a file declared once.
     files.sort();
-    files.dedup();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    files.retain(|path| {
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        seen.insert(key)
+    });
     Ok(files)
 }
 
