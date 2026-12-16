@@ -885,6 +885,21 @@ fn json_obligations_are_distinguishable_from_diagnostics() {
     assert!(text.contains("\"tier\":\"proven\""), "{text}");
 }
 
+#[test]
+fn json_timings_are_emitted_when_asked_for() {
+    let output = run(&["check", "--format=json", "--timings", EXAMPLE]);
+    assert_eq!(code(&output), 0);
+
+    let text = stdout(&output);
+    let timings = text
+        .lines()
+        .find(|line| line.starts_with("{\"kind\":\"timings\""))
+        .unwrap_or_else(|| panic!("no timings object in {text}"));
+    assert!(timings.contains("\"lex_ms\""), "{timings}");
+    assert!(timings.contains("\"typeck_ms\""), "{timings}");
+    assert!(timings.ends_with('}'), "{timings}");
+}
+
 // -- paths -----------------------------------------------------------------
 
 #[test]

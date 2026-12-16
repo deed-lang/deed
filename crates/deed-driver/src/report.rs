@@ -16,6 +16,17 @@ use crate::{Checked, ObligationReport};
 /// `"diagnostic"` and `"obligation"`. A caller wanting only one file's worth
 /// passes a slice of one `Checked`.
 pub fn json_report(sources: &SourceMap, checks: &[Checked], obligations: bool) -> String {
+    json_report_with_timings(sources, checks, obligations, false)
+}
+
+/// The same report, optionally followed by one `"timings"` object a line with
+/// the wall time each pass took across every file.
+pub fn json_report_with_timings(
+    sources: &SourceMap,
+    checks: &[Checked],
+    obligations: bool,
+    timings: bool,
+) -> String {
     let mut out = String::new();
 
     for checked in checks {
@@ -53,6 +64,28 @@ pub fn json_report(sources: &SourceMap, checks: &[Checked], obligations: bool) -
                 ));
             }
         }
+    }
+
+    if timings {
+        let mut total = crate::Timings::default();
+        for checked in checks {
+            total.lex += checked.timings.lex;
+            total.parse += checked.timings.parse;
+            total.resolve += checked.timings.resolve;
+            total.typeck += checked.timings.typeck;
+            total.effects += checked.timings.effects;
+        }
+        let ms = |elapsed: std::time::Duration| elapsed.as_secs_f64() * 1000.0;
+        out.push_str(&format!(
+            "{{\"kind\":\"timings\",\"files\":{},\"total_ms\":{:.3},\"lex_ms\":{:.3},\"parse_ms\":{:.3},\"resolve_ms\":{:.3},\"typeck_ms\":{:.3},\"effects_ms\":{:.3}}}\n",
+            checks.len(),
+            ms(total.total()),
+            ms(total.lex),
+            ms(total.parse),
+            ms(total.resolve),
+            ms(total.typeck),
+            ms(total.effects),
+        ));
     }
 
     out
