@@ -147,8 +147,13 @@ impl Session {
                     Json::Array(vec![Json::object(vec![
                         ("name", Json::string("Locals")),
                         // Zero means "nothing to expand", so a reference is
-                        // one more than the frame it stands for.
-                        ("variablesReference", Json::number(frame + 1)),
+                        // one more than the frame it stands for. A client can
+                        // send any i64; an impossible frame gets no reference
+                        // rather than an overflowing addition.
+                        (
+                            "variablesReference",
+                            Json::number(frame.checked_add(1).unwrap_or(0)),
+                        ),
                         ("expensive", Json::Bool(false)),
                     ])]),
                 )]);
@@ -345,7 +350,10 @@ impl Session {
         let Some(stopped) = &self.stopped else {
             return empty;
         };
-        let Ok(index) = usize::try_from(reference - 1) else {
+        let Some(adjusted) = reference.checked_sub(1) else {
+            return empty;
+        };
+        let Ok(index) = usize::try_from(adjusted) else {
             return empty;
         };
         let Some(frame) = stopped.frames.get(index) else {
@@ -438,8 +446,8 @@ impl Session {
     }
 
     fn zero_based(&self, line: i64) -> u32 {
-        let zero = line - i64::from(self.lines_start_at_1);
-        u32::try_from(zero.max(0)).unwrap_or(0)
+        let zero = line.saturating_sub(i64::from(self.lines_start_at_1));
+        u32::try_from(zero.max(0)).unwrap_or(u32::MAX)
     }
 
     // -- messages ----------------------------------------------------------
