@@ -115,6 +115,8 @@ pub enum Refused {
     NotAPort(String),
     /// A well formed URL pointing somewhere this capability does not reach.
     NotGranted(String),
+    /// A space or control character that would break the HTTP request line.
+    UnsafeCharacter(char),
 }
 
 impl Refused {
@@ -145,6 +147,12 @@ impl Refused {
                 "`{host}` is not one of the hosts this `Net` reaches, and there is no way to \
                  widen one"
             ),
+            Refused::UnsafeCharacter(bad) if *bad == ' ' => format!(
+                "`{subject}` contains a space, and a URL in an HTTP request line cannot hold one"
+            ),
+            Refused::UnsafeCharacter(_) => format!(
+                "`{subject}` contains a control character, which cannot appear in an HTTP request"
+            ),
         }
     }
 }
@@ -157,6 +165,17 @@ impl Refused {
 fn parts(url: &str) -> Result<(String, &str, String), Refused> {
     if url.is_empty() {
         return Err(Refused::Empty);
+    }
+
+    // The path is written into the request line byte for byte. A carriage
+    // return, line feed or space in it would end the request line early and
+    // let the rest read as headers or another request, so it is refused here
+    // rather than escaped or dropped silently.
+    if let Some(bad) = url
+        .chars()
+        .find(|c| *c == ' ' || (*c as u32) < 0x20 || *c == '\u{7f}')
+    {
+        return Err(Refused::UnsafeCharacter(bad));
     }
 
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -293,6 +312,23 @@ mod tests {
         assert_eq!(target.host, "example.com");
         assert_eq!(target.port, 80);
         assert_eq!(target.path, "/a?b=1");
+    }
+
+    #[test]
+    fn spaces_and_control_characters_in_a_url_are_refused() {
+        let reach = granting(&["example.com"]);
+        assert!(matches!(
+            resolve(&reach, "http://example.com/a b"),
+            Err(Refused::UnsafeCharacter(' '))
+        ));
+        assert!(matches!(
+            resolve(&reach, "http://example.com/a\r\nHost: evil"),
+            Err(Refused::UnsafeCharacter('\r'))
+        ));
+        assert!(matches!(
+            resolve(&reach, "http://example.com/a\tb"),
+            Err(Refused::UnsafeCharacter('\t'))
+        ));
     }
 
     #[test]
