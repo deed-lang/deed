@@ -732,4 +732,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4036",
+        name: "CONTRACT_ONLY",
+        text: "`old(...)` or `unchanged(...)` written outside a contract clause.\n\nBoth name a value on entry to a call, which only a contract clause has.\nThe checker accepted them anywhere, and a body using one passed\n`deed check` only to stop at run time with \"the interpreter cannot run\n`old` outside a contract\" — a message whose note says a checked file\nshould never reach it.",
+        example: Some("module a\n\nfn f(n: Int) -> Int {\n    old(n)\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];

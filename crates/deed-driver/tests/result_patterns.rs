@@ -249,3 +249,45 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// `old` and `unchanged` only mean something inside a contract clause. The
+/// checker accepted them in a body and the interpreter stopped with a
+/// "not runnable" hole.
+#[test]
+fn old_and_unchanged_are_refused_outside_a_contract() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   old(n)\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::CONTRACT_ONLY),
+        "{text}"
+    );
+    assert!(text.contains("`old(...)` names a value on entry"), "{text}");
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         effect E { fn op() -> () }\n\n\
+         fn f() -> Bool {\n\
+         \x20   unchanged(E)\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::CONTRACT_ONLY),
+        "{text}"
+    );
+
+    check_ok(
+        "module a\n\n\
+         fn f(n: Int) -> Int\n\
+         \x20 ensures\n\
+         \x20   ok => result == old(n),\n\
+         {\n\
+         \x20   n\n\
+         }\n",
+    );
+}

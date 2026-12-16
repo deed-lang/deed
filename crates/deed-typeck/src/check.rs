@@ -79,6 +79,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
         facts: Facts::new(),
         refuting: false,
         in_closure: 0,
+        in_contract: false,
         walking: Vec::new(),
         operators: HashMap::new(),
         here: module
@@ -297,6 +298,8 @@ struct Checker<'a> {
     /// expression, so the count is only ever unwound by the closure that
     /// raised it.
     in_closure: usize,
+    /// Whether the expression being checked is a `where` or `ensures` clause.
+    in_contract: bool,
     /// The binder of each `for` whose body is being checked, innermost last.
     ///
     /// An assignment is refused wherever it appears, but inside a walk the
@@ -2748,6 +2751,8 @@ impl<'a> Checker<'a> {
             .map(Type::span)
             .unwrap_or(function.sig.name.span);
 
+        let was_in_contract = self.in_contract;
+        self.in_contract = true;
         for requirement in &function.contract.requires {
             let ty = self.infer(requirement);
             self.assign(&ty, &Ty::Bool, Some(requirement), requirement.span(), None);
@@ -2784,6 +2789,7 @@ impl<'a> Checker<'a> {
             );
         }
 
+        self.in_contract = was_in_contract;
         self.returns.push((ret.clone(), ret_span));
         self.check_block_against(
             &function.body,
@@ -3560,8 +3566,35 @@ impl<'a> Checker<'a> {
                 }
             }
 
-            Expr::Old { expr, .. } => self.infer(expr),
-            Expr::Unchanged { .. } => Ty::Bool,
+            Expr::Old { expr, span } => {
+                if !self.in_contract {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::CONTRACT_ONLY,
+                            self.file,
+                            *span,
+                            "`old(...)` names a value on entry, and only a `where` or `ensures` clause has an entry",
+                        )
+                        .with_primary_label("outside a contract"),
+                    );
+                }
+                self.infer(expr)
+            }
+            Expr::Unchanged { span, .. } => {
+                if !self.in_contract {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::CONTRACT_ONLY,
+                            self.file,
+                            *span,
+                            "`unchanged(...)` compares handler state across a call, and only a `where` or `ensures` clause describes a call",
+                        )
+                        .with_primary_label("outside a contract")
+                        .with_note("write it in an `ensures` clause, as `ok => unchanged(Effect)`"),
+                    );
+                }
+                Ty::Bool
+            }
 
             Expr::With { handlers, body, .. } => {
                 for handler in handlers {
