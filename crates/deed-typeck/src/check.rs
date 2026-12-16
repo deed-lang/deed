@@ -79,6 +79,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
         facts: Facts::new(),
         refuting: false,
         in_closure: 0,
+        outside_function: None,
         walking: Vec::new(),
         operators: HashMap::new(),
         here: module
@@ -297,6 +298,13 @@ struct Checker<'a> {
     /// expression, so the count is only ever unwound by the closure that
     /// raised it.
     in_closure: usize,
+    /// What kind of non-function body is being checked, for `return` and `?`.
+    ///
+    /// A test block and a handler's `finally` block have no return type.
+    /// Both used to pass `return` and `?` silently because the return stack
+    /// was empty; the value of this explains what the statement or operator
+    /// was written inside.
+    outside_function: Option<&'static str>,
     /// The binder of each `for` whose body is being checked, innermost last.
     ///
     /// An assignment is refused wherever it appears, but inside a walk the
@@ -2429,13 +2437,17 @@ impl<'a> Checker<'a> {
                     // state. Its value is discarded, so it is checked like a
                     // test body: any type is fine.
                     if let Some(finally) = &handler.finally {
+                        self.outside_function = Some("a `finally` block");
                         self.check_block(finally);
+                        self.outside_function = None;
                     }
                     self.check_handler_is_whole(handler);
                     self.enclosing_rows = Vec::new();
                 }
                 Item::Test(test) => {
+                    self.outside_function = Some("a test block");
                     self.check_block(&test.body);
+                    self.outside_function = None;
                 }
                 _ => {}
             }
@@ -3090,11 +3102,25 @@ impl<'a> Checker<'a> {
                 self.facts.set(def, range);
             }
             Stmt::Return { value, span } => {
-                let (ret, ret_span) = self.returns.last().cloned().unwrap_or((Ty::Unknown, *span));
                 let actual = match value {
                     Some(value) => self.infer(value),
                     None => Ty::Unit,
                 };
+                if self.returns.is_empty() {
+                    if let Some(what) = self.outside_function {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::RETURN_OUTSIDE_FUNCTION,
+                                self.file,
+                                *span,
+                                format!("`return` has nothing to return from inside {what}"),
+                            )
+                            .with_primary_label("outside a function"),
+                        );
+                    }
+                    return;
+                }
+                let (ret, ret_span) = self.returns.last().cloned().unwrap_or((Ty::Unknown, *span));
                 self.assign(
                     &actual,
                     &ret,
@@ -3497,6 +3523,19 @@ impl<'a> Checker<'a> {
                             .with_primary_label("nowhere to propagate the error to")
                             .with_secondary(ret_span, "the declared return type"),
                         );
+                    }
+                    None => {
+                        if let Some(what) = self.outside_function {
+                            self.emit(
+                                Diagnostic::error(
+                                    codes::TRY_NEEDS_RESULT_RETURN,
+                                    self.file,
+                                    *span,
+                                    format!("`?` can only be used in a function returning a `Result`, and this is {what}"),
+                                )
+                                .with_primary_label("nowhere to propagate the error to"),
+                            );
+                        }
                     }
                     _ => {}
                 }

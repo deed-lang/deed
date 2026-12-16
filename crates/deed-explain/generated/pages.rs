@@ -732,4 +732,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4039",
+        name: "RETURN_OUTSIDE_FUNCTION",
+        text: "A `return` written where there is no function to return from.\n\nA test block and a handler's `finally` block are bodies without a return\ntype. `Stmt::Return` read the return stack, found nothing, and used\n`Unknown`, so the statement passed `deed check`. In a test the interpreter\nthen treated the early exit as a passing test and skipped every assertion\nafter it; in a `finally` block it returned from whichever `with` block\nhappened to be running.",
+        example: Some("module a\n\ntest \"skips\" {\n    return 5\n    assert false\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];
