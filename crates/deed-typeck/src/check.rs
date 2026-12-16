@@ -104,6 +104,28 @@ struct ParamTy {
     span: Span,
 }
 
+/// Where a `return` or `?` inside the expression being checked goes.
+///
+/// A closure literal has no declared return type, so its site starts with no
+/// type and takes the type of its first `return` (or its body's tail when it
+/// has none). Returns inside a closure used to be checked against the
+/// enclosing function's declared return type, which both accepted closures
+/// whose returns disagreed with the `Fn(...) -> ...` type they were given and
+/// rejected closures that returned a different type from their caller.
+#[derive(Clone)]
+enum ReturnSite {
+    /// A declared function with its return type and the span it was written at.
+    Function { ty: Ty, span: Span },
+    /// A closure body. `returned` is the type of the first `return` seen, if
+    /// any, and `tried` holds `?` error types that need the closure's final
+    /// return type to be compared against.
+    Closure {
+        returned: Option<(Ty, Span)>,
+        tried: Vec<(Ty, Span)>,
+        span: Span,
+    },
+}
+
 /// Where the expected type was written, for the label on a mismatch.
 ///
 /// The file is `None` for the file being checked, which is everything except a
@@ -272,8 +294,9 @@ struct Checker<'a> {
     aliases: HashMap<DefId, &'a TypeAlias>,
     alias_targets: HashMap<DefId, Ty>,
     alias_stack: Vec<DefId>,
-    /// Declared return type of the function being checked.
-    returns: Vec<(Ty, Span)>,
+    /// What `return` and `?` are targeting: the function being checked, or a
+    /// closure body inside it.
+    returns: Vec<ReturnSite>,
     /// What is known about the integers in scope, at the point being checked.
     ///
     /// This is the Proven tier. Without it, a refinement can only be
@@ -2784,7 +2807,10 @@ impl<'a> Checker<'a> {
             );
         }
 
-        self.returns.push((ret.clone(), ret_span));
+        self.returns.push(ReturnSite::Function {
+            ty: ret.clone(),
+            span: ret_span,
+        });
         self.check_block_against(
             &function.body,
             &ret,
@@ -3090,18 +3116,45 @@ impl<'a> Checker<'a> {
                 self.facts.set(def, range);
             }
             Stmt::Return { value, span } => {
-                let (ret, ret_span) = self.returns.last().cloned().unwrap_or((Ty::Unknown, *span));
                 let actual = match value {
                     Some(value) => self.infer(value),
                     None => Ty::Unit,
                 };
-                self.assign(
-                    &actual,
-                    &ret,
-                    value.as_ref(),
-                    value.as_ref().map(Expr::span).unwrap_or(*span),
-                    Some((None, ret_span, "the declared return type".to_string())),
-                );
+                let value_span = value.as_ref().map(Expr::span).unwrap_or(*span);
+                match self.returns.last().cloned() {
+                    Some(ReturnSite::Function { ty, span: ret_span }) => {
+                        self.assign(
+                            &actual,
+                            &ty,
+                            value.as_ref(),
+                            value_span,
+                            Some((None, ret_span, "the declared return type".to_string())),
+                        );
+                    }
+                    Some(ReturnSite::Closure {
+                        returned: Some((ty, ret_span)),
+                        ..
+                    }) => {
+                        self.assign(
+                            &actual,
+                            &ty,
+                            value.as_ref(),
+                            value_span,
+                            Some((None, ret_span, "the closure's return type".to_string())),
+                        );
+                    }
+                    Some(ReturnSite::Closure { returned: None, .. }) => {
+                        // First `return` in this closure: this value is the
+                        // closure's return type. Later returns are checked
+                        // against it, and the body's tail is checked when the
+                        // closure is finished.
+                        if let Some(ReturnSite::Closure { returned, .. }) = self.returns.last_mut()
+                        {
+                            *returned = Some((actual, value_span));
+                        }
+                    }
+                    None => {}
+                }
             }
             Stmt::Assert { condition, .. } => {
                 let ty = self.infer(condition);
@@ -3474,7 +3527,10 @@ impl<'a> Checker<'a> {
                 };
 
                 match self.returns.last().cloned() {
-                    Some((Ty::Result(_, expected_err), ret_span)) => self.assign(
+                    Some(ReturnSite::Function {
+                        ty: Ty::Result(_, expected_err),
+                        span: ret_span,
+                    }) => self.assign(
                         &err_ty,
                         &expected_err,
                         None,
@@ -3485,7 +3541,10 @@ impl<'a> Checker<'a> {
                             "the error type this function returns".to_string(),
                         )),
                     ),
-                    Some((other, ret_span)) if !other.absorbs() => {
+                    Some(ReturnSite::Function {
+                        ty: other,
+                        span: ret_span,
+                    }) if !other.absorbs() => {
                         let described = self.types.describe(&other);
                         self.emit(
                             Diagnostic::error(
@@ -3497,6 +3556,44 @@ impl<'a> Checker<'a> {
                             .with_primary_label("nowhere to propagate the error to")
                             .with_secondary(ret_span, "the declared return type"),
                         );
+                    }
+                    Some(ReturnSite::Closure {
+                        returned: Some((Ty::Result(_, expected_err), ret_span)),
+                        ..
+                    }) => self.assign(
+                        &err_ty,
+                        &expected_err,
+                        None,
+                        operand.span(),
+                        Some((
+                            None,
+                            ret_span,
+                            "the error type this closure returns".to_string(),
+                        )),
+                    ),
+                    Some(ReturnSite::Closure {
+                        returned: Some((other, ret_span)),
+                        ..
+                    }) if !other.absorbs() => {
+                        let described = self.types.describe(&other);
+                        self.emit(
+                            Diagnostic::error(
+                                codes::TRY_NEEDS_RESULT_RETURN,
+                                self.file,
+                                *span,
+                                format!("`?` can only be used in a closure returning a `Result`, and this one returns {described}"),
+                            )
+                            .with_primary_label("nowhere to propagate the error to")
+                            .with_secondary(ret_span, "the closure's return type"),
+                        );
+                    }
+                    Some(ReturnSite::Closure { returned: None, .. }) => {
+                        // The closure's return type is not known until its body
+                        // has been checked; remember the error type and compare
+                        // it with the finished closure type below.
+                        if let Some(ReturnSite::Closure { tried, .. }) = self.returns.last_mut() {
+                            tried.push((*err_ty, *span));
+                        }
                     }
                     _ => {}
                 }
@@ -3537,7 +3634,11 @@ impl<'a> Checker<'a> {
 
             Expr::Block(block) => self.check_block(block),
 
-            Expr::Closure { params, body, .. } => {
+            Expr::Closure {
+                params,
+                body,
+                span: closure_span,
+            } => {
                 let mut param_types = Vec::new();
                 for param in params {
                     let ty = param
@@ -3551,8 +3652,76 @@ impl<'a> Checker<'a> {
                     param_types.push(ty);
                 }
                 self.in_closure += 1;
-                let ret = self.infer(body);
+                self.returns.push(ReturnSite::Closure {
+                    returned: None,
+                    tried: Vec::new(),
+                    span: *closure_span,
+                });
+                let body_ty = self.infer(body);
+                let site = self.returns.pop();
                 self.in_closure -= 1;
+                let ret = match site {
+                    Some(ReturnSite::Closure {
+                        returned,
+                        tried,
+                        span: closure_span,
+                    }) => {
+                        let (ret, ret_span) = match returned {
+                            Some((ty, ret_span)) => {
+                                if !body_ty.absorbs() {
+                                    self.assign(
+                                        &body_ty,
+                                        &ty,
+                                        None,
+                                        body.span(),
+                                        Some((
+                                            None,
+                                            ret_span,
+                                            "the closure's return type".to_string(),
+                                        )),
+                                    );
+                                }
+                                (ty, ret_span)
+                            }
+                            None => (body_ty, closure_span),
+                        };
+                        match &ret {
+                            Ty::Result(_, expected_err) => {
+                                for (err_ty, try_span) in tried {
+                                    self.assign(
+                                        &err_ty,
+                                        expected_err,
+                                        None,
+                                        try_span,
+                                        Some((
+                                            None,
+                                            ret_span,
+                                            "the error type this closure returns".to_string(),
+                                        )),
+                                    );
+                                }
+                            }
+                            other if !other.absorbs() => {
+                                let described = self.types.describe(other);
+                                for (_, try_span) in tried {
+                                    self.emit(
+                                        Diagnostic::error(
+                                            codes::TRY_NEEDS_RESULT_RETURN,
+                                            self.file,
+                                            try_span,
+                                            format!("`?` can only be used in a closure returning a `Result`, and this closure returns {described}"),
+                                        )
+                                        .with_primary_label("nowhere to propagate the error to")
+                                        .with_secondary(closure_span, "this closure"),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        ret
+                    }
+                    _ => body_ty,
+                };
                 Ty::Fn {
                     params: param_types,
                     row: FnRow::Inferred,

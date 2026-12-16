@@ -249,3 +249,88 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// `return` in a closure targets the closure, not the function around it. A
+/// closure annotated `Fn() -> String` whose body returns `5` used to pass
+/// because the `5` was checked against the enclosing function's `Int`.
+#[test]
+fn a_closure_return_is_checked_against_the_closure_not_the_enclosing_function() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f() -> Int {\n\
+         \x20   let g: Fn() -> String = || { return 5 }\n\
+         \x20   if g() == \"x\" { 1 } else { 0 }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+        "{text}"
+    );
+
+    // A closure returning a `String` inside an `Int`-returning function is
+    // valid; checking the return against the enclosing function rejected it.
+    check_ok(
+        "module a\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || { return \"x\" }\n\
+         \x20   if g() == \"x\" { 1 } else { 0 }\n\
+         }\n",
+    );
+
+    // The closure's tail and its explicit return have to agree.
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       if true { return 5 }\n\
+         \x20       \"x\"\n\
+         \x20   }\n\
+         \x20   if g() == 5 { 1 } else { 0 }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+}
+
+/// `?` in a closure propagates to the closure's result, not the enclosing
+/// function's. Checking it against an `Int`-returning caller rejected valid
+/// code; a closure whose own return type is not a Result still refuses it.
+#[test]
+fn try_in_a_closure_uses_the_closure_return_type() {
+    check_ok(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       let x = helper()?\n\
+         \x20       ok(x + 1)\n\
+         \x20   }\n\
+         \x20   match g() {\n\
+         \x20       ok(n) => n,\n\
+         \x20       err(_) => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       let x = helper()?\n\
+         \x20       x + 1\n\
+         \x20   }\n\
+         \x20   g()\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{text}"
+    );
+    assert!(text.contains("closure returning a `Result`"), "{text}");
+}
