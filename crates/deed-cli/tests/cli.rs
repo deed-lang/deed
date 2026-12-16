@@ -3156,6 +3156,26 @@ fn a_module_declared_in_a_manifest_is_fetched_and_checked() {
     );
 }
 
+/// A `file://` manifest URL is a URI. It has percent-encoded spaces and, on
+/// Windows, a leading slash before the drive letter; reading it as a path by
+/// stripping `file://` failed on both.
+#[test]
+fn a_file_url_in_a_manifest_is_decoded_as_a_uri() {
+    let scratch = Scratch::new("fetched-file-uri");
+    let cache = scratch.path().join("cache");
+    let library = "module far/away\n\nfn answer() -> Int { 42 }\n";
+    let published = scratch.write("dir with space/published.deed", library);
+    let uri = deed_lsp::uri::from_path(&published);
+    let app = fetching(&scratch, &uri, &digest_of(library));
+    let app = app.to_str().unwrap();
+
+    let output = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
 /// A server that answers a fixed number of requests and then stops.
 ///
 /// Bound to `127.0.0.1` on a port the operating system picks, so this reaches
