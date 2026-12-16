@@ -2261,8 +2261,18 @@ fn receiver_of(before: &str) -> Option<u32> {
 /// Read off the text rather than the tree, because a `use a/b.{ }` with
 /// nothing in it yet is exactly the shape that does not parse.
 fn importing_from(before: &str) -> Option<String> {
-    let line = before.rsplit('\n').next()?;
-    let rest = line.trim_start().strip_prefix("use ")?;
+    // A `use` list can span several lines while it is being typed. Find the
+    // latest line that opens one rather than assuming the cursor shares its
+    // line, and consider the whole text from there to the cursor.
+    let mut start = None;
+    let mut offset = 0;
+    for line in before.split_inclusive('\n') {
+        if line.trim_start().starts_with("use ") {
+            start = Some(offset);
+        }
+        offset += line.len();
+    }
+    let rest = before[start?..].trim_start().strip_prefix("use ")?;
     let (path, names) = rest.split_once(".{")?;
     // A closed brace means the cursor is past the list, so this is not it.
     if names.contains('}') {

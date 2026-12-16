@@ -3737,6 +3737,24 @@ fn a_use_line_offers_what_the_other_module_exports() {
 }
 
 #[test]
+fn a_multiline_use_list_offers_the_exports_while_typing_on_a_later_line() {
+    let scratch = Scratch::new("completion-use-multiline");
+    scratch.write("one.deed", EXPORTER);
+    let two = scratch.write("two.deed", IMPORTER);
+
+    let typing = "module scratch/two\n\nuse scratch/one.{\n    double,\n    ";
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&two, typing),
+        // On the line after an already written imported name.
+        completion(2, &two, 4, 4),
+    ]);
+
+    let found = labels(sent.last().unwrap());
+    assert!(found.contains(&"double".to_string()), "{found:?}");
+}
+
+#[test]
 fn a_use_line_offers_what_the_module_that_ships_exports() {
     // The names in a module that lives inside the compiler are the ones least
     // likely to be remembered exactly, because there is no file to go and look
