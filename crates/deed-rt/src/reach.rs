@@ -182,11 +182,18 @@ fn parts(url: &str) -> Result<(String, &str, String), Refused> {
         return Err(Refused::NotAUrl);
     }
 
-    Ok((
-        scheme,
-        authority,
-        if path.is_empty() { "/".into() } else { path },
-    ))
+    // An origin-form request target always begins with `/`. A URL with no
+    // path but a query (`http://host?x=1`) had its path start at `?`, which
+    // would send `GET ?x=1 HTTP/1.1`; the empty path before the query is `/`.
+    let path = if path.is_empty() {
+        "/".into()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path
+    };
+
+    Ok((scheme, authority, path))
 }
 
 /// Resolves `url` against `reach`, or says which rule refused it.
@@ -533,5 +540,21 @@ mod tests {
         assert_eq!(target.authority(), "example.com");
         let target = resolve(&granting(&["example.com"]), "http://example.com:8080/x").unwrap();
         assert_eq!(target.authority(), "example.com:8080");
+    }
+}
+
+#[cfg(test)]
+mod query_only_target_tests {
+    use super::*;
+
+    #[test]
+    fn a_url_with_a_query_but_no_path_keeps_the_origin_slash() {
+        let reach = Reach::granting(["example.com"]);
+        let target = resolve(&reach, "http://example.com?b=1").unwrap();
+        assert_eq!(target.path, "/?b=1");
+
+        let target = resolve(&reach, "http://example.com:8080?b=1&c=2").unwrap();
+        assert_eq!(target.path, "/?b=1&c=2");
+        assert_eq!(target.port, 8080);
     }
 }
