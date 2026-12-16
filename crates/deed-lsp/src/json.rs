@@ -99,7 +99,16 @@ impl Json {
                 // Integers are written as integers. An editor that reads an id
                 // back as `1.0` is within its rights to call it a different
                 // request from `1`.
-                if value.fract() == 0.0 && value.is_finite() {
+                // Only numbers that fit in an `i64` can be written from the
+                // cast; a cast saturates, so a larger JSON number (for
+                // example an id written `1e30`) was echoed back as
+                // `9223372036854775807`. The upper bound is exclusive because
+                // `i64::MAX as f64` rounds up to 2^63.
+                if value.fract() == 0.0
+                    && value.is_finite()
+                    && *value >= -9_223_372_036_854_775_808.0
+                    && *value < 9_223_372_036_854_775_808.0
+                {
                     let _ = write!(out, "{}", *value as i64);
                 } else {
                     let _ = write!(out, "{value}");
@@ -457,5 +466,34 @@ mod tests {
         // Two values in one message means the framing went wrong, and carrying
         // on with the first would hide it.
         assert!(parse("{} {}").is_err());
+    }
+}
+
+#[cfg(test)]
+mod large_number_tests {
+    use super::{Json, parse};
+
+    #[test]
+    fn large_numbers_are_not_saturated_to_the_integer_range() {
+        for text in ["1e30", "-1e30", "9223372036854775808", "1e300"] {
+            let value = parse(text).unwrap();
+            let written = value.to_text();
+            assert_ne!(written, i64::MAX.to_string(), "{text} was clamped");
+            assert_ne!(written, i64::MIN.to_string(), "{text} was clamped");
+            let again = parse(&written).unwrap_or_else(|_| panic!("{written} is not JSON"));
+            let Json::Number(before) = value else {
+                panic!("expected a number");
+            };
+            let Json::Number(after) = again else {
+                panic!("expected a number");
+            };
+            assert_eq!(before, after, "{text} round-tripped to {written}");
+        }
+    }
+
+    #[test]
+    fn ordinary_integer_ids_still_write_without_a_fraction() {
+        assert_eq!(parse("42").unwrap().to_text(), "42");
+        assert_eq!(parse("-7").unwrap().to_text(), "-7");
     }
 }
