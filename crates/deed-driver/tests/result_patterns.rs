@@ -249,3 +249,32 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A `let` has no second arm, so a pattern that can fail leaves names unbound.
+/// `let ok(x) = r` passed the checker and then every use of `x` reached the
+/// interpreter's "not runnable" hole.
+#[test]
+fn a_refutable_let_pattern_is_refused() {
+    for source in [
+        "module a\n\nfn f(r: Result<Int, String>) -> Int {\n    let ok(x) = r\n    x\n}\n",
+        "module a\n\nfn f(n: Int) -> Int {\n    let 5 = n\n    0\n}\n",
+        "module a\n\nfn f(b: Bool) -> Int {\n    let true = b\n    0\n}\n",
+        "module a\n\nchoice C { A, B }\n\nfn f(c: C) -> Int {\n    let A = c\n    0\n}\n",
+        "module a\n\nrecord P { a: Int }\n\nfn f(p: P) -> Int {\n    let P { a: 5 } = p\n    a\n}\n",
+    ] {
+        let (sources, checked) = check(source);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::REFUTABLE_LET),
+            "should refuse a refutable let:\n{}",
+            rendered(&sources, &checked.diagnostics)
+        );
+    }
+
+    check_ok(
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { a, b } = p\n\
+         \x20   a + b\n\
+         }\n",
+    );
+}
