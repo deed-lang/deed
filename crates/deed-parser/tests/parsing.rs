@@ -2698,3 +2698,45 @@ fn only_an_outcome_with_an_arrow_after_it_is_this_mistake() {
         codes_of(&parsed.diagnostics)
     );
 }
+
+/// Deep nesting used to overflow the host stack and kill the process instead
+/// of producing a diagnostic. It is reported once and the rest of the file is
+/// not allowed to compound it.
+#[test]
+fn nesting_past_the_limit_is_reported_rather_than_overflowing_the_stack() {
+    let open = "(".repeat(20_000);
+    let close = ")".repeat(20_000);
+    let (_, parsed) = parse_source(&format!(
+        "module a\n\nfn f() -> Int {{\n    {open}1{close}\n}}\n"
+    ));
+    assert_eq!(
+        codes_of(&parsed.diagnostics),
+        vec![codes::TOO_DEEPLY_NESTED],
+        "one nesting report, not a cascade"
+    );
+}
+
+/// A left-associative chain builds a deep tree without recursing, so it has
+/// to spend the same budget as nesting does.
+#[test]
+fn a_very_long_operator_chain_is_reported_rather_than_building_a_deep_tree() {
+    let chain = format!("1{}", " + 1".repeat(20_000));
+    let (_, parsed) = parse_source(&format!("module a\n\nfn f() -> Int {{\n    {chain}\n}}\n"));
+    assert_eq!(
+        codes_of(&parsed.diagnostics),
+        vec![codes::TOO_DEEPLY_NESTED],
+        "one nesting report, not a cascade"
+    );
+}
+
+/// The limit is far past ordinary code, so a deeply but reasonably nested
+/// declaration still parses.
+#[test]
+fn ordinary_nesting_is_not_touched_by_the_limit() {
+    let open = "(".repeat(40);
+    let close = ")".repeat(40);
+    let parsed = parse_ok(&format!(
+        "module a\n\nfn f() -> Int {{\n    {open}1{close}\n}}\n"
+    ));
+    assert!(parsed.diagnostics.is_empty());
+}
