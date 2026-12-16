@@ -113,8 +113,13 @@ impl Server {
 
         // A notification is a message with no `id`. The protocol's own
         // definition, and the reason `notifications/initialized` is silence
-        // rather than an empty result.
-        let is_notification = message.get("id").is_none();
+        // rather than an empty result. A notification is not a request: it
+        // must not run `initialize` or a tool just because the method name
+        // matches one, or the handshake and work could happen with no answer
+        // and no request id.
+        if message.get("id").is_none() {
+            return None;
+        }
 
         let params = message.get("params");
         let answer = match method {
@@ -122,16 +127,11 @@ impl Server {
             "ping" => Ok(Json::object(vec![])),
             "tools/list" => self.ready().map(|()| tools::listing()),
             "tools/call" => self.ready().and_then(|()| self.call(params)),
-            _ if is_notification => return None,
             _ => Err(Failure {
                 code: METHOD_NOT_FOUND,
                 message: format!("this server has no `{method}` method"),
             }),
         };
-
-        if is_notification {
-            return None;
-        }
 
         Some(match answer {
             Ok(result) => success(id, result),
