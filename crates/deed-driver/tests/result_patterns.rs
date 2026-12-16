@@ -238,6 +238,46 @@ fn a_binding_in_a_pattern_cannot_shadow_a_parameter() {
 }
 
 #[test]
+fn a_duplicate_field_in_a_pattern_is_refused() {
+    for source in [
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a: x, a: y } => x + y,\n\
+         \x20   }\n\
+         }\n",
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { a, a: y } = p\n\
+         \x20   a + y\n\
+         }\n",
+        "module a\n\nchoice C { One { n: Int } }\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       One { n: a, n: b } => a + b,\n\
+         \x20   }\n\
+         }\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::DUPLICATE_PATTERN_FIELD),
+            "should refuse duplicate pattern field:\n{text}"
+        );
+        assert!(text.contains("is named twice in this pattern"), "{text}");
+    }
+
+    check_ok(
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a: x, b: y } => x + y,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
+
+#[test]
 fn renaming_the_binding_fixes_it() {
     check_ok(&with_prelude(
         "fn handled(limit: Int) -> Int {\n\

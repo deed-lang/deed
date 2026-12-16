@@ -5096,7 +5096,26 @@ impl<'a> Checker<'a> {
                     _ => HashMap::new(),
                 };
 
+                let mut seen: HashMap<&str, Span> = HashMap::new();
                 for field in fields {
+                    if let Some(first) = seen.get(field.name.name.as_str()) {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::DUPLICATE_PATTERN_FIELD,
+                                self.file,
+                                field.name.span,
+                                format!("field `{}` is named twice in this pattern", field.name.name),
+                            )
+                            .with_primary_label("named again here")
+                            .with_secondary(*first, "first named here")
+                            .with_note(
+                                "a pattern matches each field once; remove the repeated field",
+                            ),
+                        );
+                    } else {
+                        seen.insert(field.name.name.as_str(), field.name.span);
+                    }
+
                     let field_ty = variant_fields
                         .as_ref()
                         .and_then(|fields| fields.iter().find(|f| f.name == field.name.name))
