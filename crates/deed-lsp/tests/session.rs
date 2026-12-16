@@ -3934,6 +3934,28 @@ fn a_call_inside_an_argument_is_the_one_answered_about() {
 }
 
 #[test]
+fn a_block_comment_in_an_argument_list_does_not_break_signature_help() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /* ) \" */ 2)\n\
+         }\n";
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        // Just before the `2`, after a block comment containing `)` and `"`.
+        signature_help(2, URI, 7, 21),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
 fn a_comma_in_a_list_belongs_to_the_list() {
     let source = "module a\n\n\
          fn total(items: List<Int>, extra: Int) -> Int {\n\

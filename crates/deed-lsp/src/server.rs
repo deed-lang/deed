@@ -2207,6 +2207,26 @@ fn call_site(before: &str) -> Option<(u32, usize)> {
                 }
                 continue;
             }
+            // Block comments nest, and a bracket, quote or comma inside one
+            // is comment text rather than syntax. Skipping them keeps a
+            // comment in an argument list from closing the call or starting
+            // a phantom string that swallowed the rest of the call.
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let mut depth = 1usize;
+                at += 2;
+                while at < bytes.len() && depth > 0 {
+                    if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'*') {
+                        depth += 1;
+                        at += 2;
+                    } else if bytes[at] == b'*' && bytes.get(at + 1) == Some(&b'/') {
+                        depth -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+                continue;
+            }
             opener @ (b'(' | b'[' | b'{') => open.push((opener, at, 0)),
             b')' | b']' | b'}' => {
                 open.pop();
