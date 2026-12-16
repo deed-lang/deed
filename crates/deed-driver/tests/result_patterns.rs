@@ -249,3 +249,64 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// An arm whose field or payload pattern is a test does not cover every value
+/// of its variant. `One { n: 5 }` leaves `One { n: 6 }` with no arm, and the
+/// match used to be accepted because the variant name was in the arm.
+#[test]
+fn a_tested_subpattern_does_not_make_a_match_exhaustive() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         choice C { One { n: Int }, Two }\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       One { n: 5 } => 5,\n\
+         \x20       Two => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::NON_EXHAUSTIVE_MATCH),
+        "{text}"
+    );
+    assert!(text.contains("`One`"), "{text}");
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn g(r: Result<Int, String>) -> Int {\n\
+         \x20   match r {\n\
+         \x20       ok(5) => 5,\n\
+         \x20       err(_) => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::NON_EXHAUSTIVE_MATCH),
+        "{text}"
+    );
+    assert!(text.contains("`ok`"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         choice C { One { n: Int }, Two }\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       One { n: 5 } => 5,\n\
+         \x20       One { n } => n,\n\
+         \x20       Two => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    check_ok(
+        "module a\n\n\
+         fn g(r: Result<Int, String>) -> Int {\n\
+         \x20   match r {\n\
+         \x20       ok(5) => 5,\n\
+         \x20       ok(n) => n,\n\
+         \x20       err(_) => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
