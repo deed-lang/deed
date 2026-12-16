@@ -109,6 +109,15 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1,
         },
+        // `Result` is a choice layout in MIR but the interpreter hashes it as
+        // its `ok` flag followed by the payload, with no variant or field
+        // name. Both engines must fold it the same way.
+        Agreed {
+            name: "a Result hashes the same in both engines",
+            source: "module a\n\nfn answer() -> Int { hash(ok(1)) }\n\ntest \"result hash\" {\n    assert hash(ok(1)) == 589728592215707255\n}\n",
+            call: "answer",
+            expect: 589728592215707255,
+        },
         Agreed {
             name: "negation and not",
             source: "module a\n\nfn answer() -> Int {\n    if !(0 - 5 > 0) {\n        0 - 7\n    } else {\n        7\n    }\n}\n\ntest \"a negative number is less than zero\" {\n    assert answer() == 0 - 7\n}\n",
