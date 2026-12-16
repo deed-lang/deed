@@ -105,12 +105,21 @@ fn platform_cache_root() -> Result<PathBuf, io::Error> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        // XDG Base Directory Specification (Linux and compatible).
-        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-            return Ok(PathBuf::from(xdg).join("deed"));
-        }
+        // XDG Base Directory Specification (Linux and compatible). An empty
+        // XDG_CACHE_HOME means the same as an unset one, not a cache in the
+        // current directory.
         let home = home_dir()?;
-        Ok(home.join(".cache").join("deed"))
+        let xdg = std::env::var("XDG_CACHE_HOME").ok();
+        Ok(linux_cache_root(xdg.as_deref(), &home))
+    }
+}
+
+/// The cache root the XDG base directory specification asks for.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn linux_cache_root(xdg_cache_home: Option<&str>, home: &Path) -> PathBuf {
+    match xdg_cache_home {
+        Some(xdg) if !xdg.is_empty() => PathBuf::from(xdg).join("deed"),
+        _ => home.join(".cache").join("deed"),
     }
 }
 
@@ -128,6 +137,25 @@ fn home_dir() -> Result<PathBuf, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn an_empty_xdg_cache_home_falls_back_to_home() {
+        let home = Path::new("/home/tester");
+        assert_eq!(
+            linux_cache_root(None, home),
+            PathBuf::from("/home/tester/.cache/deed")
+        );
+        assert_eq!(
+            linux_cache_root(Some(""), home),
+            PathBuf::from("/home/tester/.cache/deed"),
+            "an empty XDG_CACHE_HOME is unset, not the current directory"
+        );
+        assert_eq!(
+            linux_cache_root(Some("/tmp/cache"), home),
+            PathBuf::from("/tmp/cache/deed")
+        );
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[test]
