@@ -3548,17 +3548,50 @@ impl<'a> Interp<'a> {
                 },
                 None => false,
             },
-            Pattern::Record { path, .. } => match (path.last(), value) {
-                (Some(last), Value::Variant(variant)) => self
-                    .resolutions()
-                    .resolution(last.span)
-                    .and_then(|def| self.variant_id(def))
-                    .is_some_and(|id| variant_is(variant, &id)),
-                _ => false,
-            },
-            Pattern::Tuple { path, .. } => match value {
-                Value::Result { ok, .. } => match self.builtin_name(path) {
-                    Some(name) => (name == "ok") == *ok,
+            Pattern::Record { path, fields, .. } => {
+                let Some(last) = path.last() else {
+                    return false;
+                };
+                let Some(def) = self.resolutions().resolution(last.span) else {
+                    return false;
+                };
+                if let Some(id) = self.variant_id(def) {
+                    let Value::Variant(variant) = value else {
+                        return false;
+                    };
+                    if !variant_is(variant, &id) {
+                        return false;
+                    }
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        variant
+                            .fields
+                            .get(&field.name.name)
+                            .is_some_and(|held| self.matches(held, pattern))
+                    });
+                }
+                if self.kind_of(def) == DefKind::Record || self.imported_record(def) {
+                    let Value::Record(held) = value else {
+                        return false;
+                    };
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        held.get(&field.name.name)
+                            .is_some_and(|inner| self.matches(inner, pattern))
+                    });
+                }
+                false
+            }
+            Pattern::Tuple { path, elements, .. } => match value {
+                Value::Result { ok, value: inner } => match self.builtin_name(path) {
+                    Some(name) => {
+                        (name == "ok") == *ok
+                            && elements.iter().all(|element| self.matches(inner, element))
+                    }
                     None => false,
                 },
                 _ => false,
