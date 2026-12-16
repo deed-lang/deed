@@ -10,6 +10,14 @@ use std::io::{BufRead, Write};
 
 use crate::json::{Json, parse};
 
+/// The largest message body this reader will allocate room for.
+///
+/// `Content-Length` comes from the other end of the pipe. Reserving whatever
+/// number it says before reading any body lets one malformed header ask for
+/// an allocation big enough to abort the process. A protocol message is far
+/// smaller than this; a body past it is refused as malformed.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Why a message could not be read.
 #[derive(Debug)]
 pub enum ReadError {
@@ -67,6 +75,11 @@ pub fn read_message(input: &mut impl BufRead) -> Result<Json, ReadError> {
     let Some(length) = length else {
         return Err(ReadError::Malformed("no `Content-Length`".to_string()));
     };
+    if length > MAX_MESSAGE_BYTES {
+        return Err(ReadError::Malformed(format!(
+            "`Content-Length` {length} is larger than the {MAX_MESSAGE_BYTES} byte limit"
+        )));
+    }
 
     let mut body = vec![0u8; length];
     input.read_exact(&mut body)?;
@@ -192,6 +205,18 @@ mod tests {
                 matches!(read_message(&mut input), Err(ReadError::Malformed(_))),
                 "should have refused {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_impossible_content_length_is_refused_before_allocating() {
+        let text = "Content-Length: 999999999999999999\r\n\r\n";
+        let mut input = BufReader::new(text.as_bytes());
+        match read_message(&mut input) {
+            Err(ReadError::Malformed(why)) => {
+                assert!(why.contains("larger than"), "{why}");
+            }
+            other => panic!("expected a malformed frame, got {other:?}"),
         }
     }
 
