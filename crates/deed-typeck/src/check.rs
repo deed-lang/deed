@@ -22,7 +22,7 @@ use deed_ast::{
     MatchArm, Module, Outcome, Pattern, Stmt, Type, TypeAlias, UnaryOp,
 };
 use deed_diagnostics::{Applicability, Diagnostic, FileId, Span};
-use deed_resolve::{DefId, DefKind, Resolutions, RowLowering};
+use deed_resolve::{DefId, DefKind, ExportKind, Resolutions, RowLowering};
 
 use crate::codes;
 use crate::facts::{self, Facts, Guarantee, Promise, Range, Truth};
@@ -2421,7 +2421,11 @@ impl<'a> Checker<'a> {
                             self.def_types.insert(def, ty);
                         }
                     }
+                    let effect_is_real = self.check_handler_effect(handler);
                     for operation in &handler.operations {
+                        if !effect_is_real {
+                            continue;
+                        }
                         let declared = self.operation_signature(handler, operation);
                         self.check_fn_against(operation, declared);
                     }
@@ -2511,6 +2515,44 @@ impl<'a> Checker<'a> {
         }
 
         Some((params, ret))
+    }
+
+    /// Whether a handler's `implements` clause names an effect.
+    ///
+    /// The operations were checked one by one against the named declaration,
+    /// which caught a wrong name only when the handler happened to declare an
+    /// operation. A handler with none, or one whose effect resolved to a local
+    /// record/type/choice/function, passed `deed check` and then failed when
+    /// the handler was installed.
+    fn check_handler_effect(&mut self, handler: &'a HandlerDecl) -> bool {
+        let Some(def) = self.def_of(&handler.effect) else {
+            return true;
+        };
+        let what = match self.resolutions.def(def).kind {
+            DefKind::Effect => return true,
+            DefKind::Import => match self.resolutions.import(def).map(|export| export.kind) {
+                Some(ExportKind::Effect) => return true,
+                Some(kind) => kind.describe().to_string(),
+                // The resolver already reported a missing module or export.
+                None => return true,
+            },
+            other => format!("a {}", other.describe()),
+        };
+        let name = self.resolutions.def(def).name.clone();
+        self.emit(
+            Diagnostic::error(
+                codes::IMPLEMENTS_NOT_EFFECT,
+                self.file,
+                handler.effect.span,
+                format!("`{name}` is {what}, and a handler implements an effect"),
+            )
+            .with_primary_label("not an effect")
+            .with_note(
+                "an `effect` declaration names the operations a handler answers; a handler \
+                 cannot implement a record, choice, type or function",
+            ),
+        );
+        false
     }
 
     /// Points a secondary label at the effect a handler implements.

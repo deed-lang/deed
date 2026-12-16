@@ -249,3 +249,43 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A handler's `implements` clause must name an effect even when the handler
+/// writes no operations. A record or other declaration used to slip through
+/// because only operation signatures were compared.
+#[test]
+fn a_handler_must_implement_an_effect() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         record P { a: Int }\n\n\
+         handler H implements P { }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::IMPLEMENTS_NOT_EFFECT),
+        "{text}"
+    );
+    assert!(
+        text.contains("`P` is a record, and a handler implements an effect"),
+        "{text}"
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f() -> Int { 1 }\n\n\
+         handler H implements f { }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::IMPLEMENTS_NOT_EFFECT),
+        "{text}"
+    );
+
+    check_ok(
+        "module a\n\n\
+         effect E { fn op() -> () }\n\n\
+         handler H implements E {\n\
+         \x20   fn op() -> () {}\n\
+         }\n",
+    );
+}

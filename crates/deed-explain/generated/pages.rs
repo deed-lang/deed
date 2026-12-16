@@ -732,4 +732,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4040",
+        name: "IMPLEMENTS_NOT_EFFECT",
+        text: "A handler's `implements` clause names something that is not an effect.\n\nA handler with no operations used to pass silently even when `implements`\nnamed a record, a type, a choice or a function, because the only place the\nname was inspected was while checking an operation. Installing the handler\nthen failed at run time. The clause is a claim about an effect and is\nchecked where the handler is declared, for local and imported names alike.",
+        example: Some("module a\n\nrecord P { a: Int }\n\nhandler H implements P { }\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];
