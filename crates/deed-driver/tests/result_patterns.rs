@@ -249,3 +249,61 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A match is only exhaustive if every value has an arm. Primitive matches
+/// (`Int`, `Str`, `Bool`) skipped the exhaustiveness check entirely, so an
+/// incomplete match passed `deed check` and failed at runtime with "no arm of
+/// this match accepted".
+#[test]
+fn matching_a_primitive_requires_a_catch_all() {
+    for (source, mention) in [
+        (
+            "module a\n\nfn f(n: Int) -> Int {\n    match n {\n        1 => 10,\n    }\n}\n",
+            "Int",
+        ),
+        (
+            "module a\n\nfn f(s: String) -> Int {\n    match s {\n        \"a\" => 1,\n    }\n}\n",
+            "String",
+        ),
+        (
+            "module a\n\nfn f(b: Bool) -> Int {\n    match b {\n        true => 1,\n    }\n}\n",
+            "`false`",
+        ),
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::NON_EXHAUSTIVE_MATCH),
+            "should refuse incomplete match:\n{text}"
+        );
+        assert!(text.contains(mention), "{text}");
+    }
+
+    check_ok(
+        "module a\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   match n {\n\
+         \x20       1 => 10,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    check_ok(
+        "module a\n\n\
+         fn f(b: Bool) -> Int {\n\
+         \x20   match b {\n\
+         \x20       true => 1,\n\
+         \x20       false => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    check_ok(
+        "module a\n\n\
+         fn f(s: String) -> Int {\n\
+         \x20   match s {\n\
+         \x20       \"a\" => 1,\n\
+         \x20       other => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
