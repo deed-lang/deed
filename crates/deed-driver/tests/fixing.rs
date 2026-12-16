@@ -531,6 +531,15 @@ fn a_comment_directly_below_the_imports_is_not_in_the_way() {
     );
 }
 
+/// An import on the module's own line is legal syntax. The unused-import
+/// repair replaces whole lines, so applying it would delete `module a` with
+/// the import and leave a file that does not check. Decline instead.
+#[test]
+fn an_unused_import_on_the_module_line_is_left_alone() {
+    let source = "module a use dep.{spare}\n\nfn f() -> Int {\n    1\n}\n";
+    assert_eq!(fixed_with(source, DEP), source);
+}
+
 #[test]
 fn an_import_that_is_used_is_left_where_it_is() {
     let source = "module a\n\nuse dep.{used}\n\nfn f() -> Int {\n    used()\n}\n";
@@ -621,6 +630,17 @@ fn a_name_joins_the_import_the_file_already_has() {
         result.contains("use std/list.{reversed, sort}\n"),
         "{result}"
     );
+}
+
+/// Writing a new `use` line would rewrite the block and delete a `module`
+/// line sharing it. Like the unused-import repair, decline when the block does
+/// not own its lines.
+#[test]
+fn a_library_import_is_not_written_over_a_module_line() {
+    let source = "module a use dep.{used}\n\n\
+                  fn f(text: String) -> String {\n    to_upper(text)\n}\n\n\
+                  fn g() -> Int {\n    used()\n}\n";
+    assert_eq!(fixed_with(source, DEP), source);
 }
 
 #[test]
