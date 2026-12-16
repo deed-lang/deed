@@ -1523,6 +1523,44 @@ fn running_something_with_no_main_is_a_usage_error() {
     assert!(stderr(&output).contains("no `main`"));
 }
 
+/// A `main` returning `Result<(), String>` reports failure by returning
+/// `err(message)`. Both backends used to ignore that value, print nothing and
+/// exit 0, so a program whose `?` propagated an error looked like success.
+#[test]
+fn run_reports_an_error_returned_by_main() {
+    let scratch = Scratch::new("main-result");
+    let failing = scratch.write(
+        "failing.deed",
+        "module a\n\n\
+         fn main(sys: System) -> Result<(), String> {\n\
+         \x20   err(\"something failed\")\n\
+         }\n",
+    );
+    let passing = scratch.write(
+        "passing.deed",
+        "module a\n\n\
+         fn main(sys: System) -> Result<(), String> {\n\
+         \x20   ok(())\n\
+         }\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.clone());
+        args.push(failing.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{}{}", stdout(&output), stderr(&output));
+        let text = stdout(&output);
+        assert!(text.contains("something failed"), "{text}");
+
+        let mut args = vec!["run"];
+        args.extend(flags);
+        args.push(passing.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    }
+}
+
 #[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");

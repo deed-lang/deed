@@ -1645,6 +1645,7 @@ fn run_compiled_main(
             module,
             args,
             reads_input(checked),
+            lowered,
         ));
     }
 
@@ -1655,13 +1656,13 @@ fn run_compiled_main(
     if runs.len() > 1 {
         let names: Vec<&str> = runs
             .iter()
-            .map(|(_, name, _, _, _)| name.as_str())
+            .map(|(_, name, _, _, _, _)| name.as_str())
             .collect();
         eprintln!("error: more than one `main`, in {}", names.join(" and "));
         return Ok(None);
     }
 
-    let (file, _, module, args, reads) = runs.remove(0);
+    let (file, _, module, args, reads, lowered) = runs.remove(0);
 
     // What this run grants, and the whole of what the program can do: a
     // compiled module reaches its host and nothing else. These are the same
@@ -1704,8 +1705,15 @@ fn run_compiled_main(
     };
     // No instruction budget: the runner's default is the size of a test, and
     // running somebody's program is not one.
-    match linked.call_within("main", &args, u64::MAX) {
-        Ok(_) => Ok(Some(true)),
+    match linked.call_within_with_memory("main", &args, u64::MAX) {
+        Ok((answer, memory)) => {
+            if let Some(message) = compiled_main_error(&lowered, answer.as_ref(), &memory) {
+                writeln!(out, "error: {message}")?;
+                Ok(Some(false))
+            } else {
+                Ok(Some(true))
+            }
+        }
         Err(trap) => {
             if let Some(diagnostic) = compiled_diagnostic(file, &trap) {
                 writeln!(out, "{}", render_human(sources, &diagnostic))?;
@@ -1997,12 +2005,57 @@ fn run_main(
     if runtime_profile && let Some(profile) = &run.profile {
         report_runtime_profile(out, profile)?;
     }
-    match run.result {
-        Ok(_) => Ok(Some(true)),
-        Err(failure) => {
-            writeln!(out, "{}", render_human(sources, &failure))?;
+    match &run.result {
+        Ok(deed_interp::Value::Result { ok: false, value }) => {
+            writeln!(out, "error: {}", display_main_error(value))?;
             Ok(Some(false))
         }
+        Ok(_) => Ok(Some(true)),
+        Err(failure) => {
+            writeln!(out, "{}", render_human(sources, failure))?;
+            Ok(Some(false))
+        }
+    }
+}
+
+/// How a `main`'s error payload is shown to a person.
+fn display_main_error(value: &deed_interp::Value) -> String {
+    match value {
+        deed_interp::Value::Str(text) => text.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Reads a compiled `main`'s `Result` answer, if it returned an `err`.
+fn compiled_main_error(
+    program: &deed_mir::Program,
+    answer: Option<&deed_codegen::Value>,
+    memory: &[u8],
+) -> Option<String> {
+    let id = program.find("main")?;
+    let deed_mir::Ty::Aggregate(layout_id) = &program.function(id).ret else {
+        return None;
+    };
+    let layout = program.layouts.get(layout_id.0)?;
+    if !layout.name.starts_with("Result<") {
+        return None;
+    }
+    let word = match answer? {
+        deed_codegen::Value::I64(word) => *word,
+        deed_codegen::Value::I32(word) => *word as i64,
+    };
+    let at = usize::try_from(word).ok()?;
+    let tag = usize::try_from(property_word(memory, at)?).ok()?;
+    let variant = layout.variants.get(tag)?;
+    if variant.name != "err" {
+        return None;
+    }
+    let field = variant.fields.first()?;
+    let slot = at.checked_add(deed_codegen::layout::field_offset(layout.is_tagged(), 0) as usize)?;
+    let payload = property_word(memory, slot)?;
+    match decode_property_word(program, &field.ty, payload, memory, None, &[(); 65]) {
+        Some(value) => Some(display_main_error(&value)),
+        None => Some("the program returned an error".to_string()),
     }
 }
 
