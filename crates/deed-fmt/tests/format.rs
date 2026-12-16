@@ -251,6 +251,16 @@ const DECISIONS: &[Decision] = &[
         tokens: Tokens::Kept,
     },
     Decision {
+        // No blank line between the module line and the declaration, and a
+        // comment sitting after the declaration's opening brace. The gap the
+        // formatter inserts between items belongs outside the declaration and
+        // must not be counted as a blank line inside it on the next pass.
+        name: "a comment after an opening brace stays on its line",
+        spellings: &["module a\nrecord R { // why\n    x: Int,\n}\n"],
+        wants: &[Want::Says("record R { // why\n"), Want::Avoids("{\n\n")],
+        tokens: Tokens::Kept,
+    },
+    Decision {
         // This is the one that was wrong first. Blocks inside an expression
         // are rendered into their own buffer, and a comment written straight
         // to the output surfaced after the enclosing statement instead, which
@@ -380,6 +390,31 @@ fn formatting_is_idempotent() {
         let once = fmt(source);
         let twice = fmt(&once);
         assert_eq!(once, twice, "`{name}` changed on a second pass:\n{once}");
+    }
+}
+
+/// A declaration's opening brace is a line the author can comment on, in every
+/// form that has one. The formatter used to treat the item gap it inserted as
+/// a blank line inside the declaration on the next pass, so a second run added
+/// an empty line after the brace. The comment belongs on the brace's line in
+/// both passes.
+#[test]
+fn a_comment_after_an_opening_brace_survives_a_second_pass_in_every_declaration() {
+    let sources = [
+        "module a\nrecord R { // why\n    x: Int,\n}\n",
+        "module a\nchoice C { // why\n    One,\n}\n",
+        "module a\neffect E { // why\n    fn op() -> ()\n}\n",
+        "module a\nhandler H implements E { // why\n    state n: Int\n    fn op() -> () {}\n}\n",
+        "module a\nfn f() -> Int { // why\n    1\n}\n",
+    ];
+    for source in sources {
+        let once = fmt(source);
+        let twice = fmt(&once);
+        assert_eq!(once, twice, "changed on a second pass:\n{source}");
+        assert!(
+            once.contains("{ // why\n"),
+            "the comment left the brace's line:\n{once}"
+        );
     }
 }
 
