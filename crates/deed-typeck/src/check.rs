@@ -22,7 +22,7 @@ use deed_ast::{
     MatchArm, Module, Outcome, Pattern, Stmt, Type, TypeAlias, UnaryOp,
 };
 use deed_diagnostics::{Applicability, Diagnostic, FileId, Span};
-use deed_resolve::{DefId, DefKind, Resolutions, RowLowering};
+use deed_resolve::{DefId, DefKind, ExportKind, Resolutions, RowLowering};
 
 use crate::codes;
 use crate::facts::{self, Facts, Guarantee, Promise, Range, Truth};
@@ -3561,7 +3561,32 @@ impl<'a> Checker<'a> {
             }
 
             Expr::Old { expr, .. } => self.infer(expr),
-            Expr::Unchanged { .. } => Ty::Bool,
+            Expr::Unchanged { effect, span } => {
+                if let Some(def) = self.def_of(&effect.effect) {
+                    let data = self.resolutions.def(def);
+                    let is_effect = data.kind == DefKind::Effect
+                        || (data.kind == DefKind::Import
+                            && self
+                                .resolutions
+                                .import(def)
+                                .is_some_and(|export| export.kind == ExportKind::Effect));
+                    if !is_effect {
+                        let what = data.kind.describe();
+                        let name = effect.effect.name.clone();
+                        self.emit(
+                            Diagnostic::error(
+                                codes::UNCHANGED_NEEDS_EFFECT,
+                                self.file,
+                                *span,
+                                format!("`unchanged` compares handler state, and `{name}` is {what}, not an effect"),
+                            )
+                            .with_primary_label("not an effect")
+                            .with_note("write the effect whose state must stay the same, as `unchanged(Counter)`"),
+                        );
+                    }
+                }
+                Ty::Bool
+            }
 
             Expr::With { handlers, body, .. } => {
                 for handler in handlers {

@@ -732,4 +732,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4038",
+        name: "UNCHANGED_NEEDS_EFFECT",
+        text: "`unchanged(...)` naming something that is not an effect.\n\nThe clause compares handler state across a call, and only an effect has\nstate. Naming a record or a local passed `deed check` and reached the\ninterpreter as \"the interpreter cannot run this effect reference\", whose\nown note says a checked file should never get there.",
+        example: Some("module a\n\nrecord R { n: Int }\n\nfn f() -> Int\n  ensures ok => unchanged(R),\n{ 1 }\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];

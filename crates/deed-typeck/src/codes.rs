@@ -234,3 +234,11 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// either work later. See
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
+
+/// `unchanged(...)` naming something that is not an effect.
+///
+/// The clause compares handler state across a call, and only an effect has
+/// state. Naming a record or a local passed `deed check` and reached the
+/// interpreter as "the interpreter cannot run this effect reference", whose
+/// own note says a checked file should never get there.
+pub const UNCHANGED_NEEDS_EFFECT: &str = "DEED4038";
