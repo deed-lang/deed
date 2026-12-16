@@ -234,3 +234,11 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// either work later. See
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
+
+/// A `with` handler that is not a handler declaration.
+///
+/// `with` installs handlers: it discharges the effect a handler implements
+/// for the block it wraps. A record or any other value passed there was never
+/// checked, and reached the interpreter as "the interpreter cannot run this
+/// handler", a message that says a checked file should not get there.
+pub const NOT_A_HANDLER: &str = "DEED4037";
