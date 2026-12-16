@@ -425,6 +425,14 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 18,
         },
+        // A postcondition that holds is checked on the way out by both
+        // engines, and the answer is the function's value.
+        Agreed {
+            name: "a postcondition that holds",
+            source: "module a\n\nfn doubled(n: Int) -> Int\n  ensures\n    ok => result == n + n,\n{\n    n + n\n}\n\nfn answer() -> Int { doubled(21) }\n\ntest \"a postcondition holds\" {\n    assert answer() == 42\n}\n",
+            call: "answer",
+            expect: 42,
+        },
         // A contract belongs to the function, not to the way it was called,
         // so a name handed over as a value keeps the clause it was declared
         // with.

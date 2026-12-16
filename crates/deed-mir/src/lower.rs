@@ -612,13 +612,16 @@ fn lower_impl(
             }
         }
 
+        lowering.postconditions = lowering.prepare_postconditions(declaration)?;
         let body = lowering.block(&declaration.body)?;
+        let post = lowering.postconditions.take();
         let contract = lowering.contract(declaration)?;
         // A closure body adds a layout for its environment, so what the
         // lowering ended up with is what the program has.
         program.layouts = lowering.shapes;
         lifted.extend(lowering.lifted);
         let mut function = lowering.function;
+        let body = finish_postcondition_body(body, post);
         function.body = Block {
             stmts: contract.into_iter().chain(body.stmts).collect(),
             value: body.value,
@@ -1063,6 +1066,39 @@ struct Lowering<'a> {
     /// A predicate is an ordinary expression and is lowered as one, so
     /// without this a guard inside one would ask for itself forever.
     checking: bool,
+    /// The postconditions checked on every return of the function being
+    /// lowered. `None` in closures, handler operations and test bodies.
+    postconditions: Option<Postconditions>,
+    /// The locals holding `old(...)` values while an `ensures` clause is being
+    /// lowered. Looked up by the span of the `old(...)` expression.
+    old_values: HashMap<Span, Local>,
+}
+
+/// What a function has promised on the way out, lowered once per function.
+struct Postconditions {
+    /// Holds the value being returned, so every `ensures` clause and every
+    /// return path read the same one.
+    result: Local,
+    /// The clauses to check, in source order, each already lowered.
+    clauses: Vec<PostconditionClause>,
+    /// `old(...)` captures, run after the preconditions and before the body.
+    entry: Vec<Stmt>,
+    /// The function name for the failure sentence.
+    name: String,
+}
+
+/// One lowered `ensures` clause.
+struct PostconditionClause {
+    /// The Bool condition, with `result` already bound to a local.
+    condition: Expr,
+    /// Where to store the payload for this clause when the return type is a
+    /// `Result`: `(local, layout, outcome variant)`.
+    binding: Option<(Local, crate::LayoutId, usize)>,
+    /// Which result outcome this clause applies to, when the return type is a
+    /// `Result`. Guards both the payload read and the condition.
+    guard_variant: Option<(crate::LayoutId, usize)>,
+    /// The clause's span, for a failed postcondition trap.
+    span: Span,
 }
 
 /// Where the walk being lowered writes the block it is building.
@@ -1096,6 +1132,133 @@ struct Guard {
     /// naming its payload, so the obligation lands on the whole expression
     /// and has to say that what it is about is one level in.
     inside_ok: bool,
+}
+
+/// Clauses the compiled backend cannot lower as a runtime check.
+///
+/// `unchanged` compares handler state snapshots, and `?` would lower into an
+/// early return inside the check itself. Skipping the clause keeps a module
+/// whose postcondition uses either compiling, which is what it did before any
+/// `ensures` clause was lowered at all.
+fn postcondition_unsupported(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Unchanged { .. } | ast::Expr::Try { .. } => true,
+        _ => {
+            let mut children = Vec::new();
+            ast::children(expr, &mut children);
+            children.into_iter().any(postcondition_unsupported)
+        }
+    }
+}
+
+/// Every `old(...)` in a condition, in the order found.
+fn collect_old_nodes<'e>(expr: &'e ast::Expr, out: &mut Vec<(Span, &'e ast::Expr)>) {
+    if let ast::Expr::Old { expr: inner, span } = expr
+        && !out.iter().any(|(seen, _)| *seen == *span)
+    {
+        out.push((*span, inner));
+    }
+    let mut children = Vec::new();
+    ast::children(expr, &mut children);
+    for child in children {
+        collect_old_nodes(child, out);
+    }
+}
+
+/// Stores the return value and runs every applicable postcondition check.
+///
+/// The value is assigned to one slot first, and each `Result` clause runs
+/// inside a guard on that value's discriminant, so an `err` clause never
+/// reads an `ok` payload (or the other way round) and its `result` binder is
+/// filled only on the outcome it applies to.
+fn append_postcondition_checks(
+    result: Local,
+    clauses: &[PostconditionClause],
+    name: &str,
+    value: Expr,
+    stmts: &mut Vec<Stmt>,
+) -> Expr {
+    stmts.push(Stmt::Assign {
+        local: result,
+        value,
+    });
+    for clause in clauses {
+        let fail = Stmt::Fail {
+            code: crate::codes::POSTCONDITION_FAILED.to_string(),
+            message: format!("`{name}` did not keep this promise"),
+            span: clause.span,
+        };
+        let check = Stmt::Discard(Expr::If {
+            condition: Box::new(clause.condition.clone()),
+            then: Box::new(Block::of(Expr::Unit)),
+            otherwise: Box::new(Block {
+                stmts: vec![fail],
+                value: Expr::Unit,
+            }),
+            ty: Box::new(Ty::Unit),
+        });
+        if let Some((layout, variant)) = clause.guard_variant {
+            let guard = Expr::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(Expr::Discriminant {
+                    value: Box::new(Expr::Local(result)),
+                    layout,
+                }),
+                right: Box::new(Expr::Int(variant as i64)),
+                span: clause.span,
+            };
+            let mut body = Vec::new();
+            if let Some((local, layout, variant)) = clause.binding {
+                body.push(Stmt::Assign {
+                    local,
+                    value: Expr::Field {
+                        value: Box::new(Expr::Local(result)),
+                        layout,
+                        variant,
+                        field: 0,
+                    },
+                });
+            }
+            body.push(check);
+            stmts.push(Stmt::Discard(Expr::If {
+                condition: Box::new(guard),
+                then: Box::new(Block {
+                    stmts: body,
+                    value: Expr::Unit,
+                }),
+                otherwise: Box::new(Block::of(Expr::Unit)),
+                ty: Box::new(Ty::Unit),
+            }));
+        } else {
+            stmts.push(check);
+        }
+    }
+    Expr::Local(result)
+}
+
+/// Wraps a function's tail value in its postcondition checks and prefixes
+/// the captured `old(...)` values that have to run before the body.
+fn finish_postcondition_body(mut body: Block, post: Option<Postconditions>) -> Block {
+    let Some(Postconditions {
+        result,
+        clauses,
+        entry,
+        name,
+    }) = post
+    else {
+        return body;
+    };
+    let tail = body.value;
+    let mut tail_stmts = Vec::new();
+    let value = append_postcondition_checks(result, &clauses, &name, tail, &mut tail_stmts);
+    body.stmts.extend(tail_stmts);
+    body.value = value;
+    if !entry.is_empty() {
+        let mut stmts = entry;
+        stmts.extend(body.stmts);
+        body.stmts = stmts;
+    }
+    body
 }
 
 /// Which variants an arm names, and where each name it binds reads from.
@@ -1287,6 +1450,8 @@ impl<'a> Lowering<'a> {
             guards: &unit.guards,
             refinements: &unit.refinements,
             checking: false,
+            postconditions: None,
+            old_values: HashMap::new(),
         }
     }
 
@@ -1600,6 +1765,8 @@ impl Lowering<'_> {
         let outer_slots = std::mem::take(&mut self.slots);
         let outer_bindings = std::mem::replace(&mut self.bindings, bindings);
         let outer_function = std::mem::replace(&mut self.function, Function::new("", params, ret));
+        let outer_postconditions = self.postconditions.take();
+        let outer_old_values = std::mem::take(&mut self.old_values);
 
         for (position, param) in declaration.sig.params.iter().enumerate() {
             if let Some(def) = self.resolutions.resolution(param.name.span) {
@@ -1607,14 +1774,23 @@ impl Lowering<'_> {
             }
         }
 
-        let body = self.block(&declaration.body);
-        let contract = body.and_then(|body| Ok((self.contract(declaration)?, body)));
+        let outcome: Result<_, Unlowered> = (|| {
+            let post = self.prepare_postconditions(declaration)?;
+            self.postconditions = post;
+            let body = self.block(&declaration.body)?;
+            let post = self.postconditions.take();
+            let contract = self.contract(declaration)?;
+            Ok((post, body, contract))
+        })();
         let lowered = std::mem::replace(&mut self.function, outer_function);
         self.slots = outer_slots;
         self.bindings = outer_bindings;
-        let (contract, body) = contract?;
+        self.postconditions = outer_postconditions;
+        self.old_values = outer_old_values;
+        let (post, body, contract) = outcome?;
 
         let at = id.0 - self.declared;
+        let body = finish_postcondition_body(body, post);
         self.lifted[at].locals = lowered.locals;
         self.lifted[at].body = Block {
             stmts: contract.into_iter().chain(body.stmts).collect(),
@@ -1787,6 +1963,133 @@ impl Lowering<'_> {
             }));
         }
         Ok(checks)
+    }
+
+    /// Prepares every `ensures` clause this function can check.
+    ///
+    /// The clauses are lowered once here, with a slot for the return value
+    /// and, for a `Result`, one for each outcome's payload. Each return path
+    /// then stores into those slots and runs the checks before returning.
+    /// Clauses naming `unchanged` or using `?` are left alone rather than
+    /// turned into a postcondition the backend cannot express; everything
+    /// else, including `old(...)`, is lowered to an ordinary expression.
+    fn prepare_postconditions(
+        &mut self,
+        declaration: &ast::FnDecl,
+    ) -> Result<Option<Postconditions>, Unlowered> {
+        let outer_old = std::mem::take(&mut self.old_values);
+        let result = self.prepare_postconditions_inner(declaration);
+        self.old_values = outer_old;
+        result
+    }
+
+    fn prepare_postconditions_inner(
+        &mut self,
+        declaration: &ast::FnDecl,
+    ) -> Result<Option<Postconditions>, Unlowered> {
+        let ret = self.function.ret.clone();
+        let result_shape = match &ret {
+            Ty::Aggregate(id) if self.layout(*id).name.starts_with("Result<") => Some(*id),
+            _ => None,
+        };
+        let applicable: Vec<&ast::Ensures> = declaration
+            .contract
+            .ensures
+            .iter()
+            .filter(|obligation| {
+                !postcondition_unsupported(&obligation.condition)
+                    && (result_shape.is_some() || obligation.outcome == ast::Outcome::Ok)
+            })
+            .collect();
+        if applicable.is_empty() {
+            return Ok(None);
+        }
+
+        let mut old_nodes: Vec<(Span, &ast::Expr)> = Vec::new();
+        for obligation in &applicable {
+            collect_old_nodes(&obligation.condition, &mut old_nodes);
+        }
+        for (span, _) in &old_nodes {
+            let ty = self.ty_at(*span)?;
+            let local = self.function.add_local(ty);
+            self.old_values.insert(*span, local);
+        }
+        let mut entry = Vec::new();
+        for (span, inner) in &old_nodes {
+            let local = self.old_values[span];
+            let value = self.expr(inner)?;
+            entry.push(Stmt::Assign { local, value });
+        }
+
+        let result = self.function.add_local(ret);
+        let mut clauses = Vec::new();
+        for obligation in applicable {
+            let guard_variant = match result_shape {
+                Some(layout) => {
+                    let (ok, err) = self.outcomes(layout, obligation.span)?;
+                    let variant = match obligation.outcome {
+                        ast::Outcome::Ok => ok,
+                        ast::Outcome::Err => err,
+                    };
+                    Some((layout, variant))
+                }
+                None => None,
+            };
+            let def = deed_resolve::result_def(&obligation.condition, self.resolutions);
+            let mut binding = None;
+            let mut previous = None;
+            let mut inserted = None;
+            if let Some(def) = def {
+                let local = if let Some((layout, variant)) = guard_variant {
+                    let payload = self.layout(layout).variants[variant].fields[0].ty.clone();
+                    let local = self.function.add_local(payload);
+                    binding = Some((local, layout, variant));
+                    local
+                } else {
+                    result
+                };
+                previous = self.slots.insert(def, local);
+                inserted = Some(def);
+            }
+            let condition = self.expr(&obligation.condition);
+            if let Some(def) = inserted {
+                match previous {
+                    Some(old) => {
+                        self.slots.insert(def, old);
+                    }
+                    None => {
+                        self.slots.remove(&def);
+                    }
+                }
+            }
+            clauses.push(PostconditionClause {
+                condition: condition?,
+                binding,
+                guard_variant,
+                span: obligation.span,
+            });
+        }
+        if clauses.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Postconditions {
+            result,
+            clauses,
+            entry,
+            name: declaration.sig.name.name.clone(),
+        }))
+    }
+
+    /// The statements for one `return`, including any postcondition checks.
+    fn return_stmts(&self, value: Expr) -> Vec<Stmt> {
+        let Some(post) = &self.postconditions else {
+            return vec![Stmt::Return { value }];
+        };
+        let mut stmts = Vec::new();
+        let value =
+            append_postcondition_checks(post.result, &post.clauses, &post.name, value, &mut stmts);
+        stmts.push(Stmt::Return { value });
+        stmts
     }
 
     /// Whether every call to this function settled its preconditions.
@@ -2072,12 +2375,11 @@ impl Lowering<'_> {
                     }));
                 }
                 ast::Stmt::Return { value, .. } => {
-                    stmts.push(Stmt::Return {
-                        value: match value {
-                            Some(value) => self.expr(value)?,
-                            None => Expr::Unit,
-                        },
-                    });
+                    let value = match value {
+                        Some(value) => self.expr(value)?,
+                        None => Expr::Unit,
+                    };
+                    stmts.extend(self.return_stmts(value));
                 }
                 ast::Stmt::Abandon { span } => {
                     // `abandon` lowers to a contract-style failure with its
@@ -2762,6 +3064,12 @@ impl Lowering<'_> {
                 span,
             } => self.install(handlers, body, *span)?,
             ast::Expr::Try { operand, span } => self.propagate(operand, *span)?,
+            ast::Expr::Old { span, .. } => {
+                let Some(local) = self.old_values.get(span).copied() else {
+                    return Err(unlowered("`old(...)` outside a postcondition", *span));
+                };
+                Expr::Local(local)
+            }
             other => {
                 return Err(unlowered("this expression", other.span()));
             }
@@ -2987,6 +3295,8 @@ impl Lowering<'_> {
             let outer_state = self.state.replace((shape, Local(0)));
             let outer_function =
                 std::mem::replace(&mut self.function, Function::new("", params, ret));
+            let outer_postconditions = self.postconditions.take();
+            let outer_old_values = std::mem::take(&mut self.old_values);
 
             for (position, param) in body.sig.params.iter().enumerate() {
                 if let Some(def) = self.resolutions.resolution(param.name.span) {
@@ -2994,10 +3304,13 @@ impl Lowering<'_> {
                 }
             }
 
-            let lowered = self.block(&body.body)?;
+            let lowered = self.block(&body.body);
             let done = std::mem::replace(&mut self.function, outer_function);
             self.slots = outer_slots;
             self.state = outer_state;
+            self.postconditions = outer_postconditions;
+            self.old_values = outer_old_values;
+            let lowered = lowered?;
 
             self.lifted[at].locals = done.locals;
             self.lifted[at].body = lowered;
@@ -3125,8 +3438,13 @@ impl Lowering<'_> {
             });
         }
 
-        let lowered = self.expr(body)?;
+        let outer_postconditions = self.postconditions.take();
+        let outer_old_values = std::mem::take(&mut self.old_values);
+        let lowered = self.expr(body);
         let done = std::mem::replace(&mut self.function, outer_function);
+        self.postconditions = outer_postconditions;
+        self.old_values = outer_old_values;
+        let lowered = lowered?;
         let at = index - self.declared;
         self.lifted[at].locals = done.locals;
         self.lifted[at].body = Block {
@@ -3273,24 +3591,25 @@ impl Lowering<'_> {
             span,
         };
 
+        let failed_value = Expr::Make {
+            layout: outer,
+            variant: outer_err,
+            fields: vec![Expr::Field {
+                value: Box::new(Expr::Local(held)),
+                layout,
+                variant: err,
+                field: 0,
+            }],
+        };
+        let failed_return = self.return_stmts(failed_value);
+
         Ok(Expr::Block(Box::new(Block {
             stmts: vec![
                 Stmt::Assign { local: held, value },
                 Stmt::Discard(Expr::If {
                     condition: Box::new(failed),
                     then: Box::new(Block {
-                        stmts: vec![Stmt::Return {
-                            value: Expr::Make {
-                                layout: outer,
-                                variant: outer_err,
-                                fields: vec![Expr::Field {
-                                    value: Box::new(Expr::Local(held)),
-                                    layout,
-                                    variant: err,
-                                    field: 0,
-                                }],
-                            },
-                        }],
+                        stmts: failed_return,
                         value: Expr::Unit,
                     }),
                     otherwise: Box::new(Block::of(Expr::Unit)),

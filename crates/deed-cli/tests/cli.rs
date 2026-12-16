@@ -707,6 +707,28 @@ fn compiled_assert_refuses_accepts_contract_failures_and_not_assertions() {
 }
 
 #[test]
+fn compiled_assert_refuses_accepts_a_failed_postcondition() {
+    let scratch = Scratch::new("compiled-refuses-post");
+    let file = scratch.write(
+        "post.deed",
+        "module post\n\n\
+         fn positive(n: Int, step: Fn() -> ()) -> Int\n\
+           ensures\n\
+             ok => result > 0,\n\
+         { n }\n\n\
+         test \"a postcondition refusal counts\" {\n\
+             assert refuses positive(0, || ())\n\
+         }\n",
+    );
+
+    let output = run(&["test", "--compiled", file.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(code(&output), 0, "{text}");
+    assert!(text.contains("1 passed, 0 failed"), "{text}");
+}
+
+#[test]
 fn compiled_tests_run_the_properties_contracts_generate() {
     let scratch = Scratch::new("compiled-property");
     let file = scratch.write(
