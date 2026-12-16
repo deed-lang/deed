@@ -4018,6 +4018,95 @@ impl<'a> Checker<'a> {
     ///
     /// The unknown type absorbing is what stands in for the unification
     /// there is none of.
+    /// Whether a value of this type can be folded by `hash`.
+    ///
+    /// The top-level check used to name only a function or capability type
+    /// directly, so a function or capability buried in a list, record, choice
+    /// or `Result` passed `hash` and then failed at run time (or, compiled,
+    /// folded an identity word). The check walks the shape the same way the
+    /// hash itself does. A type parameter is allowed because a generic
+    /// function may hash its parameter without a bound; recursive nominal
+    /// types are visited once, which is enough to check every field.
+    fn is_hashable(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.is_hashable_inner(ty, &mut seen)
+    }
+
+    fn is_hashable_inner(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        if is_capability(ty) {
+            return false;
+        }
+        match ty {
+            Ty::Fn { .. } => false,
+            Ty::List(element) => self.is_hashable_inner(element, seen),
+            Ty::Result(ok, err) => {
+                self.is_hashable_inner(ok, seen) && self.is_hashable_inner(err, seen)
+            }
+            Ty::Named { def, args } => {
+                let key = format!("local:{}", def.index());
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.types.nominal(*def) {
+                    Some(Nominal::Refinement { base, .. }) => self.is_hashable_inner(base, seen),
+                    Some(Nominal::Record { fields }) => {
+                        let bindings = bindings_for(args);
+                        fields.iter().all(|field| {
+                            self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                        })
+                    }
+                    Some(Nominal::Choice { variants }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|field| {
+                                    self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(Nominal::Handler { .. }) => false,
+                    None => true,
+                }
+            }
+            Ty::External { module, name, args } => {
+                let key = format!("external:{module}:{name}");
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.world.get(module, name) {
+                    Some(SurfaceItem::Record { fields, .. }) => {
+                        let bindings = bindings_for(args);
+                        fields
+                            .iter()
+                            .all(|(_, ty)| self.is_hashable_inner(&ty.substitute(&bindings), seen))
+                    }
+                    Some(SurfaceItem::Choice { variants, .. }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|(_, ty)| {
+                                    self.is_hashable_inner(&ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(SurfaceItem::Refinement { base }) => self.is_hashable_inner(base, seen),
+                    Some(SurfaceItem::Alias { target, .. }) => self.is_hashable_inner(target, seen),
+                    Some(SurfaceItem::Handler { .. }) => false,
+                    _ => true,
+                }
+            }
+            Ty::Unknown
+            | Ty::Never
+            | Ty::Unit
+            | Ty::Int
+            | Ty::Str
+            | Ty::Bool
+            | Ty::Param { .. } => true,
+        }
+    }
+
     fn infer_prelude_call(&mut self, name: &str, args: &'a [Expr], span: Span) -> Ty {
         let types: Vec<Ty> = args.iter().map(|arg| self.infer(arg)).collect();
 
@@ -4059,8 +4148,7 @@ impl<'a> Checker<'a> {
         // nothing a program is allowed to know, which is what makes holding
         // one mean something.
         if name == "hash" {
-            let receiver = self.widen(&types[0]);
-            if matches!(receiver, Ty::Fn { .. }) || is_capability(&receiver) {
+            if !self.is_hashable(&types[0]) {
                 let described = self.types.describe(&types[0]);
                 self.emit(
                     Diagnostic::error(

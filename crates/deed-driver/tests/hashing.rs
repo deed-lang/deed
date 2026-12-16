@@ -201,6 +201,48 @@ fn everything_else_is_still_hashable() {
     assert_eq!(refused(source), Vec::<String>::new());
 }
 
+/// A refusal at the top of a value does not cover a refusal one level down: a
+/// list, record, choice or `Result` whose part is a function or capability has
+/// nothing to read at that part, and the check has to look inside.
+#[test]
+fn a_function_or_capability_inside_another_value_cannot_be_hashed() {
+    for source in [
+        "module a\n\n\
+         fn twice(n: Int) -> Int { n + n }\n\n\
+         fn answer() -> Int { hash([twice]) }\n",
+        "module a\n\n\
+         fn twice(n: Int) -> Int { n + n }\n\n\
+         record Box { step: Fn(Int) -> Int }\n\n\
+         fn answer(b: Box) -> Int { hash(b) }\n",
+        "module a\n\n\
+         fn twice(n: Int) -> Int { n + n }\n\n\
+         fn answer() -> Int { hash(ok(twice)) }\n",
+        "module a\n\n\
+         record Holder { out: Console }\n\n\
+         fn answer(h: Holder) -> Int { hash(h) }\n",
+        "module a\n\n\
+         choice Maybe { None, Some { out: Console } }\n\n\
+         fn answer(m: Maybe) -> Int { hash(m) }\n",
+    ] {
+        assert!(
+            refused(source).contains(&"DEED4032".to_string()),
+            "should refuse `{source}`: {:?}",
+            refused(source)
+        );
+    }
+
+    // A recursive nominal type has to terminate the walk rather than chase its
+    // own tail forever.
+    assert_eq!(
+        refused(
+            "module a\n\n\
+             choice Tree { Leaf, Node { next: Tree } }\n\n\
+             fn answer() -> Int { hash(Leaf) }\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
 /// One argument, because a hash is about one value.
 #[test]
 fn hash_takes_one_thing() {
