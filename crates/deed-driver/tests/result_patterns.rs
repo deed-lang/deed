@@ -249,3 +249,66 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A variant or record pattern names a nominal type. Matching a variant of
+/// one choice against an `Int` or another choice, or naming fields the type
+/// does not have, used to check cleanly because a path pattern gave
+/// `bind_pattern` nothing to do.
+#[test]
+fn variant_and_record_patterns_must_match_the_scrutinee_type_and_fields() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         choice C { A, B }\n\
+         record P { a: Int }\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   match n {\n\
+         \x20       A => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         record P { a: Int }\n\n\
+         fn g(p: P) -> Int {\n\
+         \x20   let P { z } = p\n\
+         \x20   z\n\
+         }\n",
+    );
+    assert!(
+        rendered(&sources, &checked.diagnostics).contains("has no field `z`"),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         record P { a: Int }\n\n\
+         fn h() -> Int {\n\
+         \x20   let P { a } = 5\n\
+         \x20   a\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        text.contains("matches the record `P`, and this is `Int`"),
+        "{text}"
+    );
+
+    check_ok(
+        "module a\n\n\
+         choice C { A, B { n: Int } }\n\n\
+         fn ok_match(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       A => 0,\n\
+         \x20       B { n } => n,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
