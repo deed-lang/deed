@@ -3254,6 +3254,22 @@ fn digest_of(bytes: &str) -> String {
     deed_fetch::sha256::hex(&deed_fetch::sha256::sha256(bytes.as_bytes()))
 }
 
+fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|part| part.to_str()) == Some(name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find_file_named(&path, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// The whole point of the directive: bytes that are not on this machine yet.
 ///
 /// And then the second half of it, which is that they only travel once. The
@@ -3284,6 +3300,44 @@ fn a_module_is_fetched_over_the_network_once_and_cached_after() {
         1,
         "a cached module should not have gone over the network again"
     );
+}
+
+/// A cache entry is trusted only while its bytes still match the digest in
+/// its name. Corrupting it is a cache miss: the module is fetched again and
+/// the cache repaired, never compiled under a hash it does not have.
+#[test]
+fn a_corrupt_cache_entry_is_not_compiled_under_its_hash() {
+    let scratch = Scratch::new("fetched-corrupt-cache");
+    let cache = scratch.path().join("cache");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{LIBRARY}",
+        LIBRARY.len()
+    );
+    let server = Serving::with(&[&response, &response]);
+    let digest = digest_of(LIBRARY);
+    let app = fetching(&scratch, &server.url("/away.deed"), &digest);
+    let app = app.to_str().unwrap();
+
+    let first = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&first.stdout).to_string()
+        + &String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{text}");
+    assert_eq!(server.asked(), 1);
+
+    let cached = find_file_named(&cache, &digest).expect("the cache entry should exist");
+    std::fs::write(&cached, "module far/away\n\nfn answer() -> Int { 99 }\n").unwrap();
+
+    let repaired = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&repaired.stdout).to_string()
+        + &String::from_utf8_lossy(&repaired.stderr);
+    assert!(repaired.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert_eq!(
+        server.asked(),
+        2,
+        "a mismatched cached entry should be fetched again"
+    );
+    assert_eq!(std::fs::read_to_string(&cached).unwrap(), LIBRARY);
 }
 
 /// A refusal is an answer too, and it is not source.
