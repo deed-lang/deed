@@ -234,3 +234,12 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// either work later. See
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
+
+/// A record, variant, effect or handler that declares one member name twice.
+///
+/// Two fields with one name make a literal, a field read and a pattern each
+/// choose between them silently; two effect operations or two handler bodies
+/// with one name make a call choose. The resolver catches two top-level
+/// declarations with one name and two bindings with one name, but never
+/// looked inside a declaration's own member list.
+pub const DUPLICATE_MEMBER: &str = "DEED4035";

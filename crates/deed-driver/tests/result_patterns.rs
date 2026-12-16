@@ -249,3 +249,30 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A member list with one name twice leaves every lookup choosing silently
+/// between two declarations. The resolver catches duplicate top-level names
+/// and duplicate bindings; these live inside one declaration.
+#[test]
+fn duplicate_member_names_in_a_declaration_are_refused() {
+    for source in [
+        "module a\n\nrecord P { a: Int, a: Int }\n",
+        "module a\n\nchoice C { A { x: Int, x: Int } }\n",
+        "module a\n\neffect E { fn op() -> Int fn op() -> Int }\n",
+        "module a\n\neffect E { fn op() -> Int }\n\nhandler H implements E {\n    fn op() -> Int { 1 }\n    fn op() -> Int { 2 }\n}\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::DUPLICATE_MEMBER),
+            "should refuse duplicate member:\n{text}"
+        );
+    }
+
+    check_ok(
+        "module a\n\n\
+         record P { a: Int, b: Int }\n\
+         choice C { A { x: Int, y: Int }, B }\n\
+         effect E { fn one() -> Int fn two() -> Int }\n",
+    );
+}
