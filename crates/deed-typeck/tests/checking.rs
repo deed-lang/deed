@@ -2640,3 +2640,38 @@ fn expression_types_are_recorded() {
     let span = deed_diagnostics::Span::new(start, start + 5);
     assert_eq!(types.type_of(span), Some(&Ty::Int));
 }
+
+/// A refinement predicate becomes a runtime boolean check when it is not
+/// proven, so it has to type-check as a `Bool`. An `Int`/`String` predicate
+/// used to be accepted and then failed when the guard ran.
+#[test]
+fn a_refinement_predicate_must_be_a_bool() {
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         type Seven = Int where 7\n\n\
+         fn f() -> Seven { 7 }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `Bool`, found `Int`"), "{text}");
+
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         type Label = String where \"yes\"\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `Bool`, found `String`"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         type Positive = Int where value > 0\n\n\
+         fn f() -> Positive { 1 }\n",
+    );
+}
