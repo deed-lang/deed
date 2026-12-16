@@ -1164,27 +1164,48 @@ fn collect_layouts(
 /// offers is not asking whether it compiles, and the diagnostics go to stderr
 /// so that the page on stdout can be redirected into a file on its own.
 fn run_doc(files: &[PathBuf]) -> ExitCode {
-    let mut sources = SourceMap::new();
-    let mut ids = Vec::new();
+    // Resolve imports the same way `deed check` does. Checking only the named
+    // files reported DEED3007 for a sibling module `deed check` finds, and
+    // left a module's examples of imported names unresolved.
+    let mut resolved = match resolve_module_set(files.to_vec()) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let subject = resolved.subject;
+    let CheckedModuleSet {
+        sources,
+        checks,
+        manifest_diagnostics,
+    } = match check_module_set(&mut resolved) {
+        Ok(checked) => checked,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
 
-    for path in files {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) => {
-                eprintln!("error: {}: {error}", path.display());
-                return ExitCode::from(EXIT_USAGE);
+    for diagnostics in &manifest_diagnostics {
+        for diagnostic in diagnostics {
+            if diagnostic.is_error() {
+                eprintln!("{}", render_human(&sources, diagnostic));
             }
-        };
-        ids.push(sources.add(display_path(path), text));
+        }
     }
 
-    let checks = deed_driver::check_all(&sources, &ids);
     let mut first = true;
-    for checked in &checks {
+    for (at, checked) in checks.iter().enumerate() {
         for diagnostic in &checked.diagnostics {
             if diagnostic.is_error() {
                 eprintln!("{}", render_human(&sources, diagnostic));
             }
+        }
+        // Imported modules are context, not pages the caller asked for; the
+        // named files are the first `subject` checks.
+        if at >= subject {
+            continue;
         }
 
         let name = sources.file(checked.file).name().to_string();

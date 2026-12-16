@@ -1272,6 +1272,45 @@ fn a_test_block_the_backend_cannot_lower_is_named_along_with_the_reason() {
     );
 }
 
+/// `deed doc` checks the named module in the same resolved set as `deed
+/// check`. It used to check only the named file, reporting DEED3007 for an
+/// imported sibling that `deed check` found, and printing the stderr error
+/// while still exiting 0.
+#[test]
+fn doc_resolves_imports_before_checking() {
+    let scratch = Scratch::new("doc-imports");
+    let library = scratch.write(
+        "app/lib.deed",
+        "module app/lib\n\nfn double(n: Int) -> Int { n + n }\n",
+    );
+    let main = scratch.write(
+        "app/main.deed",
+        "module app/main\n\n\
+         use app/lib.{double}\n\n\
+         fn four() -> Int { double(2) }\n\n\
+         test \"doc uses imports\" { assert four() == 4 }\n",
+    );
+
+    let output = run(&["doc", main.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        !stderr(&output).contains("DEED3007"),
+        "the imported sibling should resolve:\n{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("# `app/main`"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stdout(&output).contains("# `app/lib`"),
+        "an imported context module is not a requested page:\n{}",
+        stdout(&output)
+    );
+    assert!(library.exists());
+}
+
 #[test]
 fn check_does_not_run_tests() {
     let scratch = Scratch::new("check-only");
