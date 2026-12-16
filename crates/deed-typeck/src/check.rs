@@ -4799,9 +4799,11 @@ impl<'a> Checker<'a> {
         }
 
         let Ty::Named { def, .. } = widened else {
+            self.check_irrefutable_exhaustive(scrutinee, arms, span);
             return;
         };
         let Some(Nominal::Choice { variants }) = self.types.nominal(def).cloned() else {
+            self.check_irrefutable_exhaustive(scrutinee, arms, span);
             return;
         };
 
@@ -4877,6 +4879,84 @@ impl<'a> Checker<'a> {
                     "every variant of `{name}` needs an arm, and there is no wildcard to fall back on"
                 )),
             );
+        }
+    }
+
+    /// Exhaustiveness for a scrutinee that is not a choice or `Result`.
+    ///
+    /// Records, lists, functions and `()` have no variants to list, so the
+    /// only way to cover every value is an arm whose pattern cannot fail: `_`,
+    /// a binding, or a record pattern whose sub-patterns are all irrefutable.
+    /// Without this check an empty or literal-only match passed and failed at
+    /// run time with `no arm of this match accepted`.
+    fn check_irrefutable_exhaustive(&mut self, scrutinee: &Ty, arms: &[MatchArm], span: Span) {
+        let widened = self.widen(scrutinee);
+        // Int, String and Bool have their own rules (literal arms can exhaust
+        // Bool) and errors have already been reported.
+        if matches!(
+            widened,
+            Ty::Int | Ty::Str | Ty::Bool | Ty::Unknown | Ty::Never
+        ) {
+            return;
+        }
+        if arms
+            .iter()
+            .any(|arm| self.pattern_is_irrefutable(&arm.pattern))
+        {
+            return;
+        }
+        let name = self.types.describe(scrutinee);
+        self.emit(
+            Diagnostic::error(
+                codes::NON_EXHAUSTIVE_MATCH,
+                self.file,
+                span,
+                format!("this match on {name} has no arm that matches every value"),
+            )
+            .with_primary_label("not exhaustive")
+            .with_note(format!(
+                "every value of {name} has to be handled, and an arm with a literal inside it \
+                 only handles the values that literal matches; add a `_` arm"
+            )),
+        );
+    }
+
+    /// A pattern that every value of its own shape matches.
+    fn pattern_is_irrefutable(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Wildcard(_) => true,
+            Pattern::Path { segments, .. } => segments.last().is_some_and(|last| {
+                self.resolutions
+                    .resolution(last.span)
+                    .is_some_and(|def| self.resolutions.def(def).kind == DefKind::Local)
+            }),
+            Pattern::Record { path, fields, .. } => {
+                let is_record =
+                    path.last()
+                        .and_then(|last| self.resolutions.resolution(last.span))
+                        .is_some_and(|def| match self.resolutions.def(def).kind {
+                            DefKind::Record => true,
+                            DefKind::Import => self.resolutions.import(def).is_some_and(|export| {
+                                export.kind == deed_resolve::ExportKind::Record
+                            }),
+                            _ => false,
+                        });
+                is_record
+                    && fields.iter().all(|field| {
+                        field
+                            .pattern
+                            .as_ref()
+                            .is_none_or(|inner| self.pattern_is_irrefutable(inner))
+                    })
+            }
+            Pattern::OneOf { alternatives, .. } => alternatives
+                .iter()
+                .any(|alternative| self.pattern_is_irrefutable(alternative)),
+            Pattern::Int { .. }
+            | Pattern::Str { .. }
+            | Pattern::Bool { .. }
+            | Pattern::Tuple { .. }
+            | Pattern::Error(_) => false,
         }
     }
 

@@ -2640,3 +2640,38 @@ fn expression_types_are_recorded() {
     let span = deed_diagnostics::Span::new(start, start + 5);
     assert_eq!(types.type_of(span), Some(&Ty::Int));
 }
+
+/// Non-choice values also need an irrefutable arm. An empty match or one
+/// whose only record pattern tests a literal used to pass and fall through at
+/// run time.
+#[test]
+fn matches_on_records_lists_functions_and_unit_need_an_unfailable_arm() {
+    for source in [
+        "module a\n\nrecord P { a: Int }\n\nfn f(p: P) -> Int { match p { } }\n",
+        "module a\n\nrecord P { a: Int }\n\n\
+         fn f(p: P) -> Int { match p { P { a: 1 } => 1 } }\n",
+        "module a\n\nfn f(xs: List<Int>) -> Int { match xs { } }\n",
+        "module a\n\nfn f(g: Fn(Int) -> Int) -> Int { match g { } }\n",
+        "module a\n\nfn f() -> Int { match () { } }\n",
+    ] {
+        let (sources, checked) = check_source(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&codes::NON_EXHAUSTIVE_MATCH),
+            "{text}"
+        );
+        assert!(
+            text.contains("has no arm that matches every value"),
+            "{text}"
+        );
+    }
+
+    for source in [
+        "module a\n\nrecord P { a: Int }\n\n\
+         fn f(p: P) -> Int { match p { P { a } => a } }\n",
+        "module a\n\nfn f(xs: List<Int>) -> Int { match xs { _ => 0 } }\n",
+        "module a\n\nfn f(g: Fn(Int) -> Int) -> Int { match g { other => 0 } }\n",
+    ] {
+        check_ok(source);
+    }
+}
