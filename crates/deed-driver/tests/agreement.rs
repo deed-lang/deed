@@ -951,6 +951,14 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: -663802745891465335,
         },
+        // `()` has no representation and still absorbs a zero word in the
+        // interpreter. Skipping the fold in the backend made the two disagree.
+        Agreed {
+            name: "the hash of unit",
+            source: "module a\n\nfn answer() -> Int { hash(()) }\n\ntest \"unit is a zero word\" {\n    assert answer() == -5808590958014384161\n}\n",
+            call: "answer",
+            expect: -5808590958014384161,
+        },
     ]
 }
 
