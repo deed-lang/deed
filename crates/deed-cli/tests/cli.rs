@@ -2939,6 +2939,39 @@ fn locked_build_passes_when_inputs_match() {
     assert_eq!(code(&verify_output), 0, "{}", stderr(&verify_output));
 }
 
+/// A lock file is the complete list of inputs. Checking against it with an
+/// extra file on the command line has to refuse: every locked file still has
+/// the same hash, but this build has an input the lock file never recorded.
+#[test]
+fn locked_build_refuses_an_input_that_is_not_in_the_lock_file() {
+    let scratch = Scratch::new("lock-extra");
+    let one = scratch.write("one.deed", "module one\n\nfn f() -> Int { 0 }\n");
+    let two = scratch.write("two.deed", "module two\n\nfn g() -> Int { 0 }\n");
+    let lock_path = scratch.path().join("one.lock");
+
+    let write_output = run(&[
+        "check",
+        one.to_str().unwrap(),
+        "--lock",
+        lock_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&write_output), 0, "{}", stderr(&write_output));
+
+    let verify_output = run(&[
+        "check",
+        one.to_str().unwrap(),
+        two.to_str().unwrap(),
+        "--locked",
+        lock_path.to_str().unwrap(),
+    ]);
+    assert_ne!(code(&verify_output), 0, "an unlocked input must be refused");
+    let text = stderr(&verify_output);
+    assert!(
+        text.contains("not listed in the lock file"),
+        "the refusal should name the missing lock entry:\n{text}"
+    );
+}
+
 /// `deed check --locked <path>` refuses when a source file has been modified.
 ///
 /// Write a lock, then tamper with the source file. The hash no longer
