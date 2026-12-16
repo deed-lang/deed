@@ -291,7 +291,13 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
                 None => {
                     Err("`deed explain` needs a code, e.g. `deed explain DEED4025`".to_string())
                 }
-                Some(code) => Ok(Command::Explain(code)),
+                Some(code) if code == "-h" || code == "--help" => Ok(Command::Help),
+                Some(code) => match args.next() {
+                    Some(extra) => Err(format!(
+                        "`deed explain` takes one code, found `{extra}` as well as `{code}`"
+                    )),
+                    None => Ok(Command::Explain(code)),
+                },
             };
         }
         // One name and nothing else. Everything a project needs beyond the
@@ -300,6 +306,7 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
         "new" => {
             return match (args.next(), args.next()) {
                 (None, _) => Err("`deed new` needs a name, e.g. `deed new greeter`".to_string()),
+                (Some(name), _) if name == "-h" || name == "--help" => Ok(Command::Help),
                 (Some(_), Some(extra)) => Err(format!(
                     "`deed new` takes one name, found `{extra}` as well"
                 )),
@@ -795,6 +802,15 @@ mod tests {
     fn help_wins_wherever_it_appears() {
         assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
         assert!(matches!(parse(args(&["check", "-h"])), Ok(Command::Help)));
+        assert!(matches!(parse(args(&["new", "--help"])), Ok(Command::Help)));
+        assert!(matches!(parse(args(&["explain", "-h"])), Ok(Command::Help)));
+    }
+
+    #[test]
+    fn explain_takes_one_code_and_no_more() {
+        let error = parse(args(&["explain", "DEED4025", "extra"])).unwrap_err();
+        assert!(error.contains("one code"), "{error}");
+        assert!(error.contains("extra"), "{error}");
     }
 
     #[test]
