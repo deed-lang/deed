@@ -88,13 +88,8 @@ impl Cache {
 fn platform_cache_root() -> Result<PathBuf, io::Error> {
     #[cfg(target_os = "windows")]
     {
-        let local = std::env::var("LOCALAPPDATA").map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "%LOCALAPPDATA% is not set; cannot locate the deed cache",
-            )
-        })?;
-        Ok(PathBuf::from(local).join("deed").join("cache"))
+        let local = std::env::var("LOCALAPPDATA").ok();
+        windows_cache_root(local.as_deref())
     }
 
     #[cfg(target_os = "macos")]
@@ -111,6 +106,26 @@ fn platform_cache_root() -> Result<PathBuf, io::Error> {
         }
         let home = home_dir()?;
         Ok(home.join(".cache").join("deed"))
+    }
+}
+
+/// The Windows cache root from `%LOCALAPPDATA%`.
+///
+/// An empty value names the current directory if turned into a `PathBuf`,
+/// which would put the cache beside whatever the user was doing rather than
+/// under their profile, and would make two shells in different directories
+/// disagree about where the cache is. Treat empty or whitespace-only as
+/// unset.
+#[cfg(any(target_os = "windows", test))]
+fn windows_cache_root(local: Option<&str>) -> Result<PathBuf, io::Error> {
+    match local {
+        Some(value) if !value.trim().is_empty() => {
+            Ok(PathBuf::from(value).join("deed").join("cache"))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "%LOCALAPPDATA% is not set; cannot locate the deed cache",
+        )),
     }
 }
 
@@ -192,5 +207,23 @@ mod tests {
         assert_eq!(stored, content);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod windows_root_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_localappdata_is_refused_rather_than_becoming_relative() {
+        assert!(windows_cache_root(None).is_err());
+        assert!(windows_cache_root(Some("")).is_err());
+        assert!(windows_cache_root(Some("   ")).is_err());
+        assert_eq!(
+            windows_cache_root(Some("C:\\Users\\tester\\AppData\\Local")).unwrap(),
+            PathBuf::from("C:\\Users\\tester\\AppData\\Local")
+                .join("deed")
+                .join("cache")
+        );
     }
 }
