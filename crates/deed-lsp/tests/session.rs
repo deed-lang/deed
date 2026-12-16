@@ -194,6 +194,25 @@ const GOOD: &str = "module a\n\nfn f(n: Int) -> Int {\n    n + n\n}\n";
 const BAD: &str = "module a\n\nfn f(n: Int) -> String {\n    n\n}\n";
 
 #[test]
+fn a_second_initialize_is_refused() {
+    let sent = session(&[request(1, "initialize"), request(2, "initialize")]);
+    assert_eq!(sent.len(), 2, "one response per request");
+    assert_eq!(sent[1].at(&["id"]).and_then(Json::as_i64), Some(2));
+    let error = sent[1]
+        .get("error")
+        .expect("a second initialize is an error, not a second handshake");
+    assert_eq!(error.get("code").and_then(Json::as_i64), Some(-32600));
+    assert!(
+        error
+            .get("message")
+            .and_then(Json::as_str)
+            .is_some_and(|message| message.contains("already been initialized")),
+        "{}",
+        sent[1].to_text()
+    );
+}
+
+#[test]
 fn initialize_says_what_the_server_can_do() {
     let sent = session(&[request(1, "initialize")]);
 
