@@ -2653,6 +2653,35 @@ fn component_build_writes_wasm_and_wit() {
     assert!(wit.contains("bool"), "{wit}");
 }
 
+/// An instantiated generic record has type arguments in its MIR layout name.
+/// Those are not WIT identifier characters and its single variant is the bare
+/// record name, so it must not be printed as a `variant` or with `Pair<...>`.
+#[test]
+fn component_build_spells_instantiated_generic_types_as_valid_wit() {
+    let scratch = Scratch::new("component-generic-record");
+    let source = scratch.write(
+        "generic_record.deed",
+        "module generic_record\n\n\
+         record Pair<A, B> {\n\
+         \x20   left: A,\n\
+         \x20   right: B,\n\
+         }\n\n\
+         fn keep(p: Pair<Int, String>) -> Pair<Int, String> { p }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+    let wit = std::fs::read_to_string(scratch.path().join("generic_record.wit")).unwrap();
+    assert!(wit.contains("record pair-int-str {"), "{wit}");
+    assert!(
+        wit.contains("export keep: func(p0: pair-int-str) -> pair-int-str;"),
+        "{wit}"
+    );
+    assert!(!wit.contains("variant pair-int-str"), "{wit}");
+    assert!(!wit.contains('<'), "{wit}");
+}
+
 /// And a component binary, for a module whose exports need no adapters.
 ///
 /// The core module above is still written and still a core module: what a
