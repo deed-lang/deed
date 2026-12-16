@@ -33,6 +33,8 @@ pub enum Refused {
     Outside,
     /// Nothing is there, which is not an attack, just an absence.
     Missing,
+    /// A name Windows silently rewrites or reads as an alternate data stream.
+    Rewritten,
 }
 
 impl Refused {
@@ -53,6 +55,9 @@ impl Refused {
                 format!("`{name}` resolves outside the directory, so it is refused")
             }
             Refused::Missing => format!("`{name}` is not there"),
+            Refused::Rewritten => {
+                format!("`{name}` is not the name of one file on Windows, so it is refused")
+            }
         }
     }
 }
@@ -74,6 +79,13 @@ fn check_name(name: &str) -> Result<(), Refused> {
     // is not something to hand to a security check.
     if name.contains('/') || name.contains('\\') {
         return Err(Refused::NotOneComponent);
+    }
+    // A colon opens an alternate data stream on Windows, and trailing dots
+    // and spaces are silently dropped there, so two different names reach the
+    // same file or a hidden one. Refused everywhere for the same reason the
+    // separator is: a name has to mean one thing on every platform.
+    if name.contains(':') || name.ends_with('.') || name.ends_with(' ') {
+        return Err(Refused::Rewritten);
     }
 
     let path = Path::new(name);
@@ -171,6 +183,20 @@ mod tests {
         assert_eq!(check_name("a\\b"), Err(Refused::NotOneComponent));
         assert_eq!(check_name("../etc/passwd"), Err(Refused::NotOneComponent));
         assert_eq!(check_name("..\\..\\windows"), Err(Refused::NotOneComponent));
+    }
+
+    #[test]
+    fn names_windows_rewrites_or_turns_into_streams_are_refused() {
+        for name in ["a:b", "file.txt:stream", "name.", "name ", ".. ", "COM1:x"] {
+            assert_eq!(
+                check_name(name),
+                Err(Refused::Rewritten),
+                "`{name}` is not one portable file name"
+            );
+        }
+        for name in [".hidden", "a.b.c", "name_with_underscore"] {
+            assert!(check_name(name).is_ok(), "`{name}` is an ordinary name");
+        }
     }
 
     #[test]
