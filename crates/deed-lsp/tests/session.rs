@@ -1901,12 +1901,12 @@ fn implementation_finds_a_handler_in_another_workspace_file() {
     // The walk is over the workspace, not the open buffer. A pin that only
     // looks at one file would still pass the same-file test above.
     let scratch = Scratch::new("impl-across");
-    let effect = "module scratch/effect\n\n\
+    let effect = "module scratch/effects\n\n\
          effect Log {\n\
          \x20   fn note(line: String) -> ()\n\
          }\n";
     let handlers = "module scratch/handlers\n\n\
-         use scratch/effect.{Log}\n\n\
+         use scratch/effects.{Log}\n\n\
          handler Quiet implements Log {\n\
          \x20   fn note(line: String) -> () {}\n\
          }\n";
@@ -1932,6 +1932,48 @@ fn implementation_finds_a_handler_in_another_workspace_file() {
     assert_eq!(
         locations[0].at(&["uri"]).and_then(Json::as_str),
         Some(handlers_uri.as_str()),
+        "{reply:?}"
+    );
+    assert_eq!(
+        locations[0]
+            .at(&["range", "start", "line"])
+            .and_then(Json::as_i64),
+        Some(4),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn implementation_does_not_confuse_same_named_effects_across_modules() {
+    let scratch = Scratch::new("impl-same-name");
+    let source_a = "module scratch/a\n\n\
+         effect Tick { fn tick() -> () }\n\n\
+         handler A implements Tick { fn tick() -> () {} }\n";
+    let source_b = "module scratch/b\n\n\
+         effect Tick { fn tick() -> () }\n\n\
+         handler B implements Tick { fn tick() -> () {} }\n";
+    let a = scratch.write("a.deed", source_a);
+    let b = scratch.write("b.deed", source_b);
+
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&a, source_a),
+        did_open(&b, source_b),
+        // The `Tick` effect declared in scratch/a.
+        at(2, "textDocument/implementation", &a, 2, 7),
+    ]);
+    let reply = sent
+        .iter()
+        .find(|m| m.at(&["id"]).and_then(Json::as_i64) == Some(2))
+        .expect("implementation reply");
+    let locations = reply
+        .at(&["result"])
+        .and_then(Json::as_array)
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    assert_eq!(locations.len(), 1, "{reply:?}");
+    assert_eq!(
+        locations[0].at(&["uri"]).and_then(Json::as_str),
+        Some(a.as_str()),
         "{reply:?}"
     );
     assert_eq!(
