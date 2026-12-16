@@ -2748,6 +2748,13 @@ impl<'a> Checker<'a> {
             .map(Type::span)
             .unwrap_or(function.sig.name.span);
 
+        // Contracts are part of the function, so `?` in a `where` or
+        // `ensures` clause propagates through the same return type as the
+        // body. Pushing it only after the clauses meant `?` there saw an
+        // empty stack and was accepted even in a function that does not
+        // return a `Result` or returns a different error type.
+        self.returns.push((ret.clone(), ret_span));
+
         for requirement in &function.contract.requires {
             let ty = self.infer(requirement);
             self.assign(&ty, &Ty::Bool, Some(requirement), requirement.span(), None);
@@ -2784,7 +2791,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        self.returns.push((ret.clone(), ret_span));
         self.check_block_against(
             &function.body,
             &ret,

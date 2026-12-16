@@ -249,3 +249,50 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// Contract clauses are checked as part of their function, so `?` there has
+/// to propagate through that function's return type. The return type used to
+/// be pushed only after the clauses, so `?` in a `where` or `ensures` clause
+/// saw an empty stack and skipped the check entirely.
+#[test]
+fn try_in_a_contract_uses_the_function_return_type() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { err(\"no\") }\n\n\
+         fn f(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   helper()? == n,\n\
+         { n }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{text}"
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, Int> { err(1) }\n\n\
+         fn f(n: Int) -> Result<Int, String>\n\
+         \x20 ensures\n\
+         \x20   ok => helper()? == n,\n\
+         { ok(n) }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `String`, found `Int`"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f(n: Int) -> Result<Int, String>\n\
+         \x20 where\n\
+         \x20   helper()? == n,\n\
+         \x20 ensures\n\
+         \x20   ok => n >= 1,\n\
+         { ok(n) }\n",
+    );
+}
