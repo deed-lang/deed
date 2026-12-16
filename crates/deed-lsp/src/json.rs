@@ -296,11 +296,29 @@ impl Parser {
         if self.peek() == Some('-') {
             self.pos += 1;
         }
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-            self.pos += 1;
+        // JSON has no leading zeros and no empty integer or fraction part.
+        // Accepting them here means a malformed message is answered as if it
+        // were valid, and the client gets an answer about a request it did not
+        // send in a shape JSON-RPC does not define.
+        match self.peek() {
+            Some('0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    return Err(self.error("leading zeros are not allowed"));
+                }
+            }
+            Some(c) if c.is_ascii_digit() => {
+                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(self.error("not a number")),
         }
         if self.peek() == Some('.') {
             self.pos += 1;
+            if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                return Err(self.error("expected a digit after the decimal point"));
+            }
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 self.pos += 1;
             }
@@ -310,14 +328,17 @@ impl Parser {
             if matches!(self.peek(), Some('+' | '-')) {
                 self.pos += 1;
             }
+            if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                return Err(self.error("expected a digit in the exponent"));
+            }
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 self.pos += 1;
             }
         }
         let text: String = self.chars[start..self.pos].iter().collect();
         match text.parse::<f64>() {
-            Ok(value) => Ok(Json::Number(value)),
-            Err(_) => Err(self.error("not a number")),
+            Ok(value) if value.is_finite() => Ok(Json::Number(value)),
+            _ => Err(self.error("not a number")),
         }
     }
 
@@ -457,5 +478,17 @@ mod tests {
         // Two values in one message means the framing went wrong, and carrying
         // on with the first would hide it.
         assert!(parse("{} {}").is_err());
+    }
+
+    #[test]
+    fn numbers_follow_the_json_grammar() {
+        for text in [
+            "0", "-0", "1", "-1", "12", "0.5", "-0.25", "1e3", "1E-2", "2.5e+1",
+        ] {
+            assert!(parse(text).is_ok(), "should parse `{text}`");
+        }
+        for text in ["-", "01", "-01", "1.", "1.e2", ".5", "1e", "1e+", "1e999"] {
+            assert!(parse(text).is_err(), "should refuse `{text}`");
+        }
     }
 }
