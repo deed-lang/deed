@@ -2879,6 +2879,58 @@ fn component_build_does_not_export_tests() {
     assert!(!wit.contains("two plus two"), "{wit}");
 }
 
+/// Closures a module uses internally are lowered to synthetic MIR functions,
+/// but they are not part of the module's exports. A component's WIT world and
+/// lifted exports must name only functions the module actually declares.
+#[test]
+fn component_build_exports_only_declared_functions() {
+    let scratch = Scratch::new("component-closures");
+    let source = scratch.write(
+        "internal.deed",
+        "module internal\n\n\
+         fn add_one() -> Int {\n\
+         \x20   let step = |x: Int| x + 1\n\
+         \x20   step(1)\n\
+         }\n\n\
+         fn echo(n: Int) -> Int { n }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+    let text = stdout(&output);
+    let wit = std::fs::read_to_string(scratch.path().join("internal.wit")).unwrap();
+    assert!(wit.contains("export add-one"), "{wit}");
+    assert!(wit.contains("export echo"), "{wit}");
+    assert!(!wit.contains("closure"), "{wit}");
+    assert!(
+        scratch.path().join("internal.component.wasm").exists(),
+        "an internal closure must not stop the component binary: {text}"
+    );
+}
+
+/// A generic function has no single WIT export, and its monomorphized copies
+/// are not WIT identifiers. Building a component names it and writes nothing.
+#[test]
+fn component_build_refuses_a_generic_export() {
+    let scratch = Scratch::new("component-generic");
+    let source = scratch.write(
+        "generic.deed",
+        "module generic\n\n\
+         fn identity<T>(x: T) -> T { x }\n\n\
+         fn echo(n: Int) -> Int { identity(n) }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.contains("`identity`"), "{text}");
+    assert!(text.contains("generic"), "{text}");
+    assert!(!scratch.path().join("generic.wasm").exists());
+    assert!(!scratch.path().join("generic.wit").exists());
+}
+
 // -- lock files: provenance, offline verification, and reproducibility -----
 
 /// `deed build --lock <path>` writes a lock file listing every input.
