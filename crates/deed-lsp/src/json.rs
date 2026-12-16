@@ -167,10 +167,18 @@ pub struct ParseError {
     pub offset: usize,
 }
 
+/// How deep arrays and objects may nest before the reader gives up.
+///
+/// The protocol's messages are a handful of objects deep. A recursive reader
+/// with no limit lets a malformed or hostile message overflow the stack and
+/// kill the server, which is a worse answer than a parse error.
+const MAX_DEPTH: usize = 128;
+
 pub fn parse(text: &str) -> Result<Json, ParseError> {
     let mut parser = Parser {
         chars: text.chars().collect(),
         pos: 0,
+        depth: 0,
     };
     parser.skip_space();
     let value = parser.value()?;
@@ -184,6 +192,7 @@ pub fn parse(text: &str) -> Result<Json, ParseError> {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -230,6 +239,16 @@ impl Parser {
     }
 
     fn value(&mut self) -> Result<Json, ParseError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.error("nested too deeply"));
+        }
+        self.depth += 1;
+        let value = self.value_inner();
+        self.depth -= 1;
+        value
+    }
+
+    fn value_inner(&mut self) -> Result<Json, ParseError> {
         match self.peek() {
             None => Err(self.error("expected a value")),
             Some('n') => self.literal("null", Json::Null),
@@ -457,5 +476,18 @@ mod tests {
         // Two values in one message means the framing went wrong, and carrying
         // on with the first would hide it.
         assert!(parse("{} {}").is_err());
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_an_error_rather_than_a_stack_overflow() {
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let error = parse(&deep).expect_err("a hundred thousand brackets should be refused");
+        assert!(error.message.contains("deep"), "{}", error.message);
+
+        let ordinary = format!("{}{}", "[".repeat(32), "]".repeat(32));
+        assert!(
+            parse(&ordinary).is_ok(),
+            "32 levels is ordinary protocol nesting"
+        );
     }
 }
