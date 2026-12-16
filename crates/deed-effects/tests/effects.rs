@@ -1122,3 +1122,35 @@ fn rows_are_reported_for_inspection() {
             .covers(&EffectItem::operation(ledger, "balance"))
     );
 }
+
+/// A refinement predicate has no signature row to carry an effect, and runs
+/// wherever a value of the refined type is checked. An effectful predicate
+/// used to pass this pass and then need a handler nobody could see in advance.
+#[test]
+fn a_refinement_predicate_may_not_perform_effects() {
+    let (sources, _, _, analysis) = analyse_source(
+        "module a\n\n\
+         effect E { fn ping() -> () }\n\n\
+         fn noisy(n: Int) -> Bool\n\
+         \x20 uses E.ping,\n\
+         {\n\
+         \x20   E.ping()\n\
+         \x20   n > 0\n\
+         }\n\n\
+         type Positive = Int where noisy(value)\n",
+    );
+    let text = rendered(&sources, &analysis.diagnostics);
+    assert!(
+        codes_of(&analysis.diagnostics).contains(&codes::REFINEMENT_EFFECT),
+        "{text}"
+    );
+    assert!(
+        text.contains("a refinement predicate performs `E.ping`"),
+        "{text}"
+    );
+
+    analyse_ok(
+        "module a\n\n\
+         type Positive = Int where value > 0\n",
+    );
+}

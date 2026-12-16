@@ -732,6 +732,34 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+                Item::TypeAlias(alias) => {
+                    // A predicate runs wherever a value of the refined type is
+                    // checked, inside callers whose signatures have no row for
+                    // it. It is therefore required to be pure, and an effect
+                    // there used to pass this pass and then fail at run time
+                    // with no handler.
+                    let Some(predicate) = &alias.refinement else {
+                        continue;
+                    };
+                    let performed = self.infer_expr(predicate);
+                    for item in performed.iter() {
+                        let described = self.describe(item);
+                        self.emit(
+                            Diagnostic::error(
+                                codes::REFINEMENT_EFFECT,
+                                self.file,
+                                predicate.span(),
+                                format!("a refinement predicate performs {described}"),
+                            )
+                            .with_primary_label("effects cannot be checked here")
+                            .with_note(
+                                "a refinement predicate runs wherever the refined type is \
+                                 checked, and a type alias has no effect row for a caller to \
+                                 read; keep refinement predicates pure",
+                            ),
+                        );
+                    }
+                }
                 _ => {}
             }
         }

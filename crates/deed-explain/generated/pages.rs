@@ -110,6 +110,13 @@ pub static PAGES: &[Page] = &[
         example_source: None,
     },
     Page {
+        code: "DEED5010",
+        name: "REFINEMENT_EFFECT",
+        text: "A refinement predicate performs an effect.\n\nA refinement predicate runs wherever a value of the refined type is\nchecked, but a type alias has no effect row for a caller to read and the\ncaller's row cannot mention something the type never declares. An effect\nthere used to pass the effect checker and then fail at run time with no\nhandler installed, or require one the signature never mentioned.",
+        example: Some("module a\n\neffect E { fn ping() -> () }\n\nfn noisy(n: Int) -> Bool\n  uses E.ping,\n{\n    E.ping()\n    n > 0\n}\n\ntype Positive = Int where noisy(value)\n"),
+        example_source: Some("crates/deed-effects/tests/effects.rs"),
+    },
+    Page {
         code: "DEED6001",
         name: "ASSERTION_FAILED",
         text: "An `assert` that was not true, or an `assert refuses` that nothing refused.\n\nTwo messages. The second is the half that makes the first worth having: a\nstatement that passed whatever happened would be the same mistake as a test\nthat only feeds a guard values it accepts.",
