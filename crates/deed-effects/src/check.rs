@@ -535,11 +535,23 @@ impl<'a> Checker<'a> {
                 }
                 self.calls_in_block(body, found);
             }
+            // A function name used as a value can be called through that
+            // value, including when the function handed itself over. Ignoring
+            // the mention made such a definition look non-recursive, so a
+            // value-carrying cycle could omit `Diverge` and recurse at run
+            // time. Treating the mention as a possible edge is conservative
+            // in the right direction: it never hides a cycle.
+            Expr::Ident(ident) => {
+                if let Some(def) = self.resolutions.resolution(ident.span)
+                    && self.kind_of(def) == DefKind::Function
+                {
+                    found.push(def);
+                }
+            }
             Expr::Int { .. }
             | Expr::Str { .. }
             | Expr::Bool { .. }
             | Expr::Unit(_)
-            | Expr::Ident(_)
             | Expr::Old { .. }
             | Expr::Unchanged { .. }
             | Expr::Error(_) => {}
