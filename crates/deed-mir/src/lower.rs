@@ -10,7 +10,7 @@
 //!
 //! What is not lowered yet is refused by name. See [`Unlowered`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use deed_ast::{self as ast, Item, Module};
 use deed_diagnostics::Span;
@@ -155,6 +155,12 @@ struct Unit<'a> {
     handler_from: HashMap<String, usize>,
     guards: HashMap<Span, Guard>,
     refinements: HashMap<DefId, Refinement<'a>>,
+    /// Functions this module hands over as values or binds to an operator.
+    ///
+    /// Their contracts cannot be skipped on the strength of direct calls
+    /// alone: an indirect call through the value can pass an argument that
+    /// breaks a clause no direct caller would break.
+    value_used: HashSet<DefId>,
 }
 
 /// Reads one module into the tables lowering a body from it needs.
@@ -405,7 +411,102 @@ fn tables<'a>(
         handler_from: HashMap::new(),
         guards,
         refinements,
+        value_used: value_used_functions(module, resolutions),
     })
+}
+
+/// Every local function the module hands over as a value or operator target.
+///
+/// The checker records preconditions per direct call site, so a function
+/// reached only through a function value has no entry there and its contract
+/// cannot be skipped as "every caller proved it". Recording the mentions here
+/// keeps that optimisation sound.
+fn value_used_functions(module: &Module, resolutions: &Resolutions) -> HashSet<DefId> {
+    let mut used = HashSet::new();
+    fn walk_block(block: &ast::Block, resolutions: &Resolutions, used: &mut HashSet<DefId>) {
+        for stmt in &block.stmts {
+            match stmt {
+                ast::Stmt::Let { init, .. } => walk_expr(init, resolutions, used),
+                ast::Stmt::Assign { value, .. } => walk_expr(value, resolutions, used),
+                ast::Stmt::Return {
+                    value: Some(value), ..
+                } => walk_expr(value, resolutions, used),
+                ast::Stmt::Assert { condition, .. } => walk_expr(condition, resolutions, used),
+                ast::Stmt::Refuses { subject, .. } => walk_expr(subject, resolutions, used),
+                ast::Stmt::Expr(expr) => walk_expr(expr, resolutions, used),
+                ast::Stmt::Return { value: None, .. } | ast::Stmt::Abandon { .. } => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            walk_expr(tail, resolutions, used);
+        }
+    }
+    fn walk_expr(expr: &ast::Expr, resolutions: &Resolutions, used: &mut HashSet<DefId>) {
+        match expr {
+            ast::Expr::Call { callee, args, .. } => {
+                let direct = matches!(
+                    callee.as_ref(),
+                    ast::Expr::Ident(ident)
+                        if resolutions
+                            .resolution(ident.span)
+                            .is_some_and(|def| resolutions.def(def).kind == DefKind::Function)
+                );
+                if !direct {
+                    walk_expr(callee, resolutions, used);
+                }
+                for arg in args {
+                    walk_expr(arg, resolutions, used);
+                }
+            }
+            ast::Expr::Ident(ident) => {
+                if let Some(def) = resolutions.resolution(ident.span)
+                    && resolutions.def(def).kind == DefKind::Function
+                {
+                    used.insert(def);
+                }
+            }
+            _ => {
+                let mut children = Vec::new();
+                deed_ast::children(expr, &mut children);
+                for child in children {
+                    walk_expr(child, resolutions, used);
+                }
+            }
+        }
+    }
+    fn walk_fn(function: &ast::FnDecl, resolutions: &Resolutions, used: &mut HashSet<DefId>) {
+        for clause in &function.contract.requires {
+            walk_expr(clause, resolutions, used);
+        }
+        for clause in &function.contract.ensures {
+            walk_expr(&clause.condition, resolutions, used);
+        }
+        walk_block(&function.body, resolutions, used);
+    }
+
+    for item in &module.items {
+        match item {
+            Item::Function(function) => walk_fn(function, resolutions, &mut used),
+            Item::Handler(handler) => {
+                for operation in &handler.operations {
+                    walk_fn(operation, resolutions, &mut used);
+                }
+                if let Some(finally) = &handler.finally {
+                    walk_block(finally, resolutions, &mut used);
+                }
+            }
+            Item::Test(test) => walk_block(&test.body, resolutions, &mut used),
+            Item::Operator(operator) => {
+                if let Some(def) = resolutions.resolution(operator.function.span)
+                    && resolutions.def(def).kind == DefKind::Function
+                {
+                    used.insert(def);
+                }
+            }
+            _ => {}
+        }
+    }
+    used
 }
 
 fn lower_impl(
@@ -1764,8 +1865,14 @@ impl Lowering<'_> {
         // Only for a callee in the module being compiled. A call that came
         // from another module was answered for in the caller's table, which
         // the callee's own module never saw, so "every caller proved it" over
-        // there is a statement about the wrong set of callers.
-        if self.at == 0 && self.every_caller_proved(name) {
+        // there is a statement about the wrong set of callers. A function
+        // whose name is also used as a value can be called without a recorded
+        // call site, so its precondition has to stay as well.
+        let handed_over = self
+            .resolutions
+            .resolution(declaration.sig.name.span)
+            .is_some_and(|def| self.units[self.at].value_used.contains(&def));
+        if self.at == 0 && !handed_over && self.every_caller_proved(name) {
             return Ok(Vec::new());
         }
 

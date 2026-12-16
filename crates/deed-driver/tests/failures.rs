@@ -354,3 +354,29 @@ fn answer() -> Int { halve(8) }\n";
         Some(Value::I64(4))
     );
 }
+
+/// A function handed over as a value keeps its `where` clause in the compiled
+/// backend even when no direct call site proved it. The checker records
+/// preconditions for direct calls, so `halve` has no recorded caller; the
+/// lowering used to read that as "every caller proved it" and drop the check.
+#[test]
+fn a_function_passed_by_value_keeps_its_precondition_when_compiled() {
+    let source = "module a\n\n\
+         fn halve(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   n >= 0,\n\
+         {\n\
+         \x20   n / 2\n\
+         }\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn answer() -> Int { apply(halve, 0 - 2) }\n";
+    let trap = stopped(source, "answer", &[]);
+    let Trap::Failed { code, message, .. } = trap else {
+        panic!("the precondition should have stopped the call, not {trap}");
+    };
+    assert_eq!(code, deed_interp::codes::PRECONDITION_FAILED);
+    assert!(
+        message.contains("halve") && message.contains("requires"),
+        "the sentence should name the function and its clause: {message}"
+    );
+}
