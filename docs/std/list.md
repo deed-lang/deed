@@ -937,6 +937,7 @@ assert windows([1, 2, 3], 3) == [[1, 2, 3]]
 assert windows([1, 2], 3) == []
 assert windows([1, 2, 3], 0) == []
 assert windows([], 1) == []
+assert windows([1, 2, 3], Int.max) == []
 ```
 
 ## `chunks`

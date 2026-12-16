@@ -339,11 +339,12 @@ fn enumerate<T>(items: List<T>) -> List<Pair<Int, T>> {
 // not positive, or longer than the list, is an empty answer rather than an
 // error: the call is usually `windows(xs, n)` where `n` came from arithmetic.
 fn windows<T>(items: List<T>, size: Int) -> List<List<T>> {
-    if size <= 0 {
+    let count = length(items)
+    if size <= 0 || size > count {
         []
     } else {
         for item at index in items with out = [] {
-            if index + size <= length(items) {
+            if index <= count - size {
                 push(out, take(drop(items, index), size))
             } else {
                 out
@@ -687,6 +688,9 @@ test "windows walks overlapping slices" {
     assert windows([1, 2], 3) == []
     assert windows([1, 2, 3], 0) == []
     assert windows([], 1) == []
+    // A size longer than the list is empty without computing `index + size`,
+    // which overflowed for a caller passing nearly `Int.max`.
+    assert windows([1, 2, 3], Int.max) == []
 }
 
 test "chunks walks non-overlapping slices" {
