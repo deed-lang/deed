@@ -109,6 +109,15 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1,
         },
+        // Both engines promise short-circuit `&&` and `||`. The backend used
+        // to emit a plain bitwise operator over both sides, so the right side
+        // ran even when the left had already decided the answer.
+        Agreed {
+            name: "and and or short-circuit",
+            source: "module a\n\nfn boom() -> Bool { (1 / 0) == 0 }\n\nfn answer() -> Int {\n    if false && boom() {\n        1\n    } else if true || boom() {\n        2\n    } else {\n        3\n    }\n}\n\ntest \"the right side waits for the left\" {\n    assert answer() == 2\n}\n",
+            call: "answer",
+            expect: 2,
+        },
         Agreed {
             name: "negation and not",
             source: "module a\n\nfn answer() -> Int {\n    if !(0 - 5 > 0) {\n        0 - 7\n    } else {\n        7\n    }\n}\n\ntest \"a negative number is less than zero\" {\n    assert answer() == 0 - 7\n}\n",
