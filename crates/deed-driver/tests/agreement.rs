@@ -109,6 +109,16 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1,
         },
+        // An `if` used as a value whose one branch doubles as a `return` has
+        // no tail expression there, yet the whole `if` still has the other
+        // branch's type. Deriving the type from the then tail gave it Unit
+        // and the module failed validation for leaving a value behind.
+        Agreed {
+            name: "an if value with a returning branch",
+            source: "module a\n\nfn pick(flag: Bool) -> Int {\n    let x = if flag { return 5 } else { 2 }\n    x + 1\n}\n\nfn answer() -> Int { pick(true) * 10 + pick(false) }\n\ntest \"a returning branch does not change the value type\" {\n    assert pick(true) == 5\n    assert pick(false) == 3\n}\n",
+            call: "answer",
+            expect: 53,
+        },
         Agreed {
             name: "negation and not",
             source: "module a\n\nfn answer() -> Int {\n    if !(0 - 5 > 0) {\n        0 - 7\n    } else {\n        7\n    }\n}\n\ntest \"a negative number is less than zero\" {\n    assert answer() == 0 - 7\n}\n",
