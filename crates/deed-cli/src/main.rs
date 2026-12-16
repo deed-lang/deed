@@ -1921,15 +1921,25 @@ fn granted_environment(names: &[String]) -> Vec<(String, String)> {
 fn read_standard_input() -> io::Result<Vec<String>> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
-    // A trailing newline ends the last line rather than starting an empty one.
-    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(lines_of_input(&text))
+}
+
+/// Splits complete input into lines without terminators.
+///
+/// Empty input has no lines, while one newline is a single empty line. The
+/// two used to be conflated after stripping the trailing newline, making
+/// `Io.line` report no input for a blank line typed on its own.
+fn lines_of_input(text: &str) -> Vec<String> {
     if text.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    Ok(text
-        .split('\n')
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return vec![String::new()];
+    }
+    body.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
-        .collect())
+        .collect()
 }
 
 /// Calls `main`, handing it the one `System` there is.
@@ -3467,5 +3477,20 @@ mod compiled_tests {
                 deed_interp::Value::Int(7),
             ])))
         );
+    }
+}
+
+#[cfg(test)]
+mod stdin_tests {
+    use super::lines_of_input;
+
+    #[test]
+    fn one_newline_is_one_empty_line_and_empty_input_is_none() {
+        assert_eq!(lines_of_input(""), Vec::<String>::new());
+        assert_eq!(lines_of_input("\n"), vec![String::new()]);
+        assert_eq!(lines_of_input("\n\n"), vec![String::new(), String::new()]);
+        assert_eq!(lines_of_input("a\n"), vec!["a"]);
+        assert_eq!(lines_of_input("a\n\n"), vec!["a", ""]);
+        assert_eq!(lines_of_input("a\r\nb\r\n"), vec!["a", "b"]);
     }
 }
