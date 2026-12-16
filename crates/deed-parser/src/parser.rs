@@ -2055,7 +2055,15 @@ impl<'a> Parser<'a> {
 
         if self.at_kw(Keyword::Return) {
             let start = self.bump().span;
-            let value = if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Semi) {
+            // A line break ends an expression, so a value belongs to `return`
+            // only when it is on the same line. Without this, `return` on its
+            // own line took the first expression of the next statement as its
+            // value and rejected a following `let`/`assert` as not an
+            // expression.
+            let value = if self.at(&TokenKind::RBrace)
+                || self.at(&TokenKind::Semi)
+                || self.peek().starts_line
+            {
                 None
             } else {
                 Some(self.parse_expr())
