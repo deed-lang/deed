@@ -245,6 +245,22 @@ const DECISIONS: &[Decision] = &[
         tokens: Tokens::Kept,
     },
     Decision {
+        // The width limit is a number of characters. Measuring bytes makes a
+        // line full of accented text wrap even when it is well under 90
+        // columns on screen.
+        name: "line width counts characters, not bytes",
+        spellings: &[
+            "module a\n\nfn combine(a: String, b: String) -> String { a + b }\n\nfn f() -> String {\n    combine(\"éééééééééééééééééééééééééééééé\", \"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü\")\n}\n",
+        ],
+        wants: &[
+            Want::Says(
+                "    combine(\"éééééééééééééééééééééééééééééé\", \"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü\")\n",
+            ),
+            Want::Avoids("combine(\n"),
+        ],
+        tokens: Tokens::Kept,
+    },
+    Decision {
         name: "at most one blank line survives",
         spellings: &["module a\n\nfn f() -> Int {\n    let x = 1\n\n\n\n\n    x\n}\n"],
         wants: &[Want::Says("let x = 1\n\n"), Want::Avoids("\n\n\n")],
