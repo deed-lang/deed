@@ -249,3 +249,39 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A literal pattern is a claim about the scrutinee's type. An `Int` literal
+/// never matches a `String`, and a `Bool` literal never matches an `Int`;
+/// these used to check cleanly because literal patterns bind nothing.
+#[test]
+fn literal_patterns_are_checked_against_the_scrutinee_type() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f(s: String) -> Int {\n\
+         \x20   match s {\n\
+         \x20       5 => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+    assert!(
+        rendered(&sources, &checked.diagnostics).contains("can only match `Int`"),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    check_ok(
+        "module a\n\n\
+         fn f(s: String) -> Int {\n\
+         \x20   match s {\n\
+         \x20       \"yes\" => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+}

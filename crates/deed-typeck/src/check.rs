@@ -5056,13 +5056,24 @@ impl<'a> Checker<'a> {
     fn bind_pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Wildcard(_)
-            | Pattern::Int { .. }
-            | Pattern::Str { .. }
-            | Pattern::Bool { .. }
             // An alternative binds nothing, which the resolver enforces, so
             // there is nothing here to give a type to.
             | Pattern::OneOf { .. }
             | Pattern::Error(_) => {}
+            Pattern::Int { value, span } => {
+                self.check_literal_pattern(ty, Ty::Int, &format!("`{value}`"), *span);
+            }
+            Pattern::Str { value, span } => {
+                self.check_literal_pattern(
+                    ty,
+                    Ty::Str,
+                    &format!("the string `{}`", value.escape_debug()),
+                    *span,
+                );
+            }
+            Pattern::Bool { value, span } => {
+                self.check_literal_pattern(ty, Ty::Bool, &format!("`{value}`"), *span);
+            }
 
             Pattern::Path { segments, .. } => {
                 if let Some(only) = segments.first()
@@ -5114,6 +5125,31 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether a literal pattern can match a value of `ty` at all.
+    ///
+    /// Naming what the literal is (`5`, `"five"`, `true`) against a scrutinee
+    /// of a different type used to check cleanly because a literal pattern has
+    /// no binders for `bind_pattern` to type; the arm then never matched. A
+    /// refinement widens to its base here as everywhere else, and an unknown
+    /// scrutinee stays quiet because a diagnostic is already on its way.
+    fn check_literal_pattern(&mut self, ty: &Ty, expected: Ty, written: &str, span: Span) {
+        let widened = self.widen(ty);
+        if widened.absorbs() || widened == expected {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        let expected = self.types.describe(&expected);
+        self.emit(
+            Diagnostic::error(
+                codes::PATTERN_MISMATCH,
+                self.file,
+                span,
+                format!("{written} can only match {expected}, and this is {described}"),
+            )
+            .with_primary_label("cannot match this type"),
+        );
     }
 
     /// `ok(x)` and `err(e)`, the only patterns that carry a value positionally.
