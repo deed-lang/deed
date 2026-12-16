@@ -374,6 +374,29 @@ impl<'a> Lexer<'a> {
         let digits: String = raw.chars().filter(|&c| c != '_').collect();
         let literal_span = Span::new(start as u32, self.pos as u32);
 
+        // A base prefix (`0x`, `0b`, `0o`) has to be followed by a digit
+        // before any separator. The decimal path cannot begin with `_`
+        // because the lexer only enters it on an ASCII digit.
+        if digits_start > start && raw.starts_with('_') {
+            let prefix = &self.src[start..digits_start];
+            self.emit(
+                Diagnostic::error(
+                    codes::MALFORMED_NUMBER,
+                    self.file,
+                    Span::new(digits_start as u32, (digits_start + 1) as u32),
+                    format!("numeric literal has `_` before its first digit after `{prefix}`"),
+                )
+                .with_primary_label("separator before any digit")
+                .with_note(
+                    "digit separators are allowed between and after digits, not before \
+                     the first one",
+                ),
+            );
+            if digits.is_empty() {
+                return TokenKind::Int(0);
+            }
+        }
+
         // `1.5` is three tokens under the ordinary rules: `1`, `.`, `5`. That
         // is deliberate, and it is what makes `40.try` unambiguous with no
         // lookahead, but the reader who wrote a decimal point was never told

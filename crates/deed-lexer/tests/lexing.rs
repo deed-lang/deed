@@ -891,3 +891,33 @@ fn a_decimal_point_says_there_are_no_floats() {
         "{text}"
     );
 }
+
+/// Digit separators are allowed between or after digits, not immediately
+/// after a base prefix before the first digit. `0x_FF` used to lex as 255
+/// with no diagnostic.
+#[test]
+fn a_separator_cannot_start_the_digits_after_a_base_prefix() {
+    for (source, value) in [("0x_FF", 255), ("0X_1", 1), ("0o_7", 7), ("0b_1", 1)] {
+        let (_, lexed) = lex(source);
+        assert_eq!(
+            codes_of(&lexed.diagnostics),
+            vec![codes::MALFORMED_NUMBER],
+            "{source}"
+        );
+        assert_eq!(lexed.tokens[0].kind, TokenKind::Int(value), "{source}");
+        assert_eq!(
+            lexed.tokens.len(),
+            2,
+            "{source} should be one token and eof"
+        );
+    }
+
+    for source in ["0xF_F", "0b1_0", "0o7_7", "1_000"] {
+        let (_, lexed) = lex(source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{source} should still lex cleanly: {:?}",
+            codes_of(&lexed.diagnostics)
+        );
+    }
+}
