@@ -274,3 +274,12 @@ pub const EMPTY_INTERFACE: &str = "DEED2026";
 /// is a rewrite of the line rather than an edit to it, and taking `state.` off
 /// would be wrong for anybody who bound a record to that name.
 pub const FIELD_ASSIGNMENT: &str = "DEED2027";
+
+/// A handler that writes a second `finally` block.
+///
+/// A handler has at most one cleanup block. The parser stored the latest
+/// block seen in a single `Option`, so a second one silently replaced the
+/// first: the cleanup the author wrote was accepted, checked nowhere, and
+/// never ran. Both blocks are still parsed so the reader sees whether either
+/// had its own syntax mistakes; the first is kept for the tree.
+pub const DUPLICATE_FINALLY: &str = "DEED2029";
