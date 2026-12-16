@@ -732,4 +732,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4034",
+        name: "DUPLICATE_FIELD",
+        text: "A record or variant literal that gives the same field twice.\n\nThe two values disagree silently: the interpreter keeps the last and the\ncompiled backend reads the first, and `check_literal_fields` tracked which\nfields were seen for the missing-field check without noticing a repeat.",
+        example: Some("module a\n\nrecord P { a: Int, b: Int }\n\nfn f() -> P {\n    P { a: 1, a: 2, b: 3 }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];

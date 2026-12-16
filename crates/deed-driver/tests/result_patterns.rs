@@ -249,3 +249,44 @@ fn renaming_the_binding_fixes_it() {
          }\n",
     ));
 }
+
+/// A literal that gives the same field twice passed check; the interpreter
+/// kept the last value and the compiled backend read the first. It is one
+/// field written once, or an error.
+#[test]
+fn a_duplicate_field_in_a_literal_is_refused() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         record P { a: Int, b: Int }\n\n\
+         fn f() -> P {\n\
+         \x20   P { a: 1, a: 2, b: 3 }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::DUPLICATE_FIELD),
+        "{text}"
+    );
+    assert!(text.contains("`P` is given `a` twice"), "{text}");
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         choice C { A { x: Int } }\n\n\
+         fn f() -> C {\n\
+         \x20   A { x: 1, x: 2 }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::DUPLICATE_FIELD),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    check_ok(
+        "module a\n\n\
+         record P { a: Int, b: Int }\n\n\
+         fn f() -> P {\n\
+         \x20   P { a: 1, b: 2 }\n\
+         }\n",
+    );
+}

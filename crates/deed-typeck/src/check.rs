@@ -4600,7 +4600,36 @@ impl<'a> Checker<'a> {
                 .cloned()
             {
                 Some(field) => {
-                    seen.insert(field.name.clone());
+                    if !seen.insert(field.name.clone()) {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::DUPLICATE_FIELD,
+                                self.file,
+                                init.name.span,
+                                format!(
+                                    "`{what}` is given `{}` twice in this literal",
+                                    init.name.name
+                                ),
+                            )
+                            .with_primary_label("given again here")
+                            .with_note(
+                                "each field is written once; the two values would disagree \
+                                 about which one the literal holds",
+                            ),
+                        );
+                        // Still infer the repeated value so a second mistake
+                        // in it is reported, then keep the first as the one
+                        // the literal is checked against.
+                        match &init.value {
+                            Some(value) => {
+                                self.infer(value);
+                            }
+                            None => {
+                                self.ident_ty(&init.name);
+                            }
+                        }
+                        continue;
+                    }
                     let actual = match &init.value {
                         Some(value) => self.infer(value),
                         // Shorthand: the label is also the value.
