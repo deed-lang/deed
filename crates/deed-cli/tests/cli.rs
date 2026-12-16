@@ -780,6 +780,27 @@ fn errors_exit_with_one() {
     assert!(stdout(&output).contains("2 errors, 0 warnings"));
 }
 
+/// `--format json` promises one JSON object a line for every diagnostic.
+/// Manifest diagnostics were printed with the human renderer regardless of
+/// the format, putting raw text into a JSON stream.
+#[test]
+fn manifest_diagnostics_respect_the_json_format() {
+    let scratch = Scratch::new("manifest-json");
+    let file = scratch.write("main.deed", "module main\n\nfn f() -> Int { 0 }\n");
+    scratch.write("deed.manifest", "bogus directive\n");
+
+    let output = run(&["check", file.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    let text = stdout(&output);
+    assert!(text.contains("\"kind\":\"diagnostic\""), "{text}");
+    assert!(text.contains("DEED7001"), "{text}");
+    assert!(
+        text.lines()
+            .all(|line| line.starts_with('{') && line.ends_with('}')),
+        "not every line is JSON:\n{text}"
+    );
+}
+
 #[test]
 fn diagnostics_are_ordered_by_position_not_by_pass() {
     // The missing-fields error comes from the type checker and the unknown-name
