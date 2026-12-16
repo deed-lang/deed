@@ -3739,6 +3739,14 @@ impl<'a> Checker<'a> {
                 def,
                 args: Vec::new(),
             },
+            DefKind::TypeParam => {
+                self.not_a_value(ident, "a type parameter");
+                Ty::Unknown
+            }
+            DefKind::RowParam => {
+                self.not_a_value(ident, "a row variable");
+                Ty::Unknown
+            }
             _ => Ty::Unknown,
         }
     }
