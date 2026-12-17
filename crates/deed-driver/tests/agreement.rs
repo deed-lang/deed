@@ -118,6 +118,15 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 589728592215707255,
         },
+        // A match used as a value whose first arm leaves by `return` still
+        // has the value type of the other arms; the lowering read the first
+        // arm's `Never` block as Unit and validation refused the module.
+        Agreed {
+            name: "a match value with a returning first arm",
+            source: "module a\n\nchoice C { A, B }\n\nfn pick(c: C) -> Int {\n    let x = match c {\n        A => { return 5 },\n        B => 2,\n    }\n    x + 1\n}\n\nfn answer() -> Int { pick(A) * 10 + pick(B) }\n\ntest \"a returning arm keeps the match type\" {\n    assert pick(A) == 5\n    assert pick(B) == 3\n}\n",
+            call: "answer",
+            expect: 53,
+        },
         // An `if` used as a value whose one branch doubles as a `return` has
         // no tail expression there, yet the whole `if` still has the other
         // branch's type. Deriving the type from the then tail gave it Unit
