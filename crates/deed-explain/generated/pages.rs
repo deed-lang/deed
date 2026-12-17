@@ -425,6 +425,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-parser/tests/messages.rs"),
     },
     Page {
+        code: "DEED2028",
+        name: "TOO_DEEPLY_NESTED",
+        text: "Syntax nested past the parser's depth limit.\n\nThe parser and every pass after it walk the tree recursively, so a file\nwith thousands of nested parentheses, a very long chain of binary\noperators, or deeply nested generic arguments used to overflow the host\nstack and kill `deed check` rather than producing a diagnostic. The parser\nstops at a fixed depth and reports this instead.",
+        example: None,
+        example_source: None,
+    },
+    Page {
         code: "DEED3001",
         name: "UNKNOWN_NAME",
         text: "A name that does not refer to anything in scope.",
