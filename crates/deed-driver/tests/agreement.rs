@@ -911,6 +911,12 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: -1541176547504009910,
         },
+        Agreed {
+            name: "the hash of text made by a helper",
+            source: "module a\n\nfn answer() -> Int {\n    if hash(to_string(123)) == hash(\"123\") {\n        1\n    } else {\n        0\n    }\n}\n\ntest \"hash still walks into a helper call\" {\n    assert answer() == 1\n}\n",
+            call: "answer",
+            expect: 1,
+        },
         // The one that found a real disagreement: the backend absorbed the
         // record's name and the interpreter had no name to absorb, because a
         // record there is bare fields.
