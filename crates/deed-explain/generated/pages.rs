@@ -754,6 +754,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4040",
+        name: "IMPLEMENTS_NOT_EFFECT",
+        text: "A handler's `implements` clause names something that is not an effect.\n\nA handler with no operations used to pass silently even when `implements`\nnamed a record, a type, a choice or a function, because the only place the\nname was inspected was while checking an operation. Installing the handler\nthen failed at run time. The clause is a claim about an effect and is\nchecked where the handler is declared, for local and imported names alike.",
+        example: Some("module a\n\nrecord P { a: Int }\n\nhandler H implements P { }\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4039",
         name: "RETURN_OUTSIDE_FUNCTION",
         text: "A `return` written where there is no function to return from.\n\nA test block and a handler's `finally` block are bodies without a return\ntype. `Stmt::Return` read the return stack, found nothing, and used\n`Unknown`, so the statement passed `deed check`. In a test the interpreter\nthen treated the early exit as a passing test and skipped every assertion\nafter it; in a `finally` block it returned from whichever `with` block\nhappened to be running.",
