@@ -2732,7 +2732,15 @@ fn retrieve(module: &deed_driver::FetchedModule) -> Result<PathBuf, String> {
     let cache = deed_fetch::Cache::platform_default()
         .map_err(|why| format!("the dependency cache could not be opened: {why}"))?;
     if cache.contains(&module.hash) {
-        return Ok(cache.path(&module.hash));
+        let path = cache.path(&module.hash);
+        // A cache entry is only the expected bytes if its contents still hash
+        // to the name. A corrupt or tampered entry is treated as a miss and
+        // fetched again, rather than compiled under a digest it no longer has.
+        if let Ok(cached) = std::fs::read(&path)
+            && deed_fetch::verify::verify(&module.hash, &cached).is_ok()
+        {
+            return Ok(path);
+        }
     }
 
     let bytes = read_location(&module.url)?;
