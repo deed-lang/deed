@@ -2715,6 +2715,55 @@ fn expression_types_are_recorded() {
     assert_eq!(types.type_of(span), Some(&Ty::Int));
 }
 
+/// Non-choice values also need an irrefutable arm. An empty match or one
+/// whose only record pattern tests a literal used to pass and fall through at
+/// run time.
+#[test]
+fn matches_on_records_lists_functions_and_unit_need_an_unfailable_arm() {
+    for source in [
+        "module a\n\nrecord P { a: Int }\n\nfn f(p: P) -> Int { match p { } }\n",
+        "module a\n\nrecord P { a: Int }\n\n\
+         fn f(p: P) -> Int { match p { P { a: 1 } => 1 } }\n",
+        "module a\n\nfn f(xs: List<Int>) -> Int { match xs { } }\n",
+        "module a\n\nfn f(g: Fn(Int) -> Int) -> Int { match g { } }\n",
+        "module a\n\nfn f() -> Int { match () { } }\n",
+    ] {
+        let (sources, checked) = check_source(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&codes::NON_EXHAUSTIVE_MATCH),
+            "{text}"
+        );
+        assert!(
+            text.contains("has no arm that matches every value"),
+            "{text}"
+        );
+    }
+
+    for source in [
+        "module a\n\nrecord P { a: Int }\n\n\
+         fn f(p: P) -> Int { match p { P { a } => a } }\n",
+        "module a\n\nfn f(xs: List<Int>) -> Int { match xs { _ => 0 } }\n",
+        "module a\n\nfn f(g: Fn(Int) -> Int) -> Int { match g { other => 0 } }\n",
+    ] {
+        check_ok(source);
+    }
+}
+
+#[test]
+fn an_imported_record_pattern_can_cover_a_non_choice_match() {
+    let deps = universe_of(&["module other\n\nrecord P { a: Int }\n"]);
+    check_ok_in(
+        "module a\n\nuse other.{P}\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a } => a,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+}
+
 /// A variant with no payload written with its choice name is a value, the
 /// same as a payload variant literal is. The checker used to infer the
 /// receiver `Color` as an expression and reject it as a type.
