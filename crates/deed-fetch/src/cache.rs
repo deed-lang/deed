@@ -88,13 +88,8 @@ impl Cache {
 fn platform_cache_root() -> Result<PathBuf, io::Error> {
     #[cfg(target_os = "windows")]
     {
-        let local = std::env::var("LOCALAPPDATA").map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "%LOCALAPPDATA% is not set; cannot locate the deed cache",
-            )
-        })?;
-        Ok(PathBuf::from(local).join("deed").join("cache"))
+        let local = std::env::var("LOCALAPPDATA").ok();
+        windows_cache_root(local.as_deref())
     }
 
     #[cfg(target_os = "macos")]
@@ -105,12 +100,41 @@ fn platform_cache_root() -> Result<PathBuf, io::Error> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        // XDG Base Directory Specification (Linux and compatible).
-        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-            return Ok(PathBuf::from(xdg).join("deed"));
-        }
+        // XDG Base Directory Specification (Linux and compatible). An empty
+        // XDG_CACHE_HOME means the same as an unset one, not a cache in the
+        // current directory.
         let home = home_dir()?;
-        Ok(home.join(".cache").join("deed"))
+        let xdg = std::env::var("XDG_CACHE_HOME").ok();
+        Ok(linux_cache_root(xdg.as_deref(), &home))
+    }
+}
+
+/// The cache root the XDG base directory specification asks for.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn linux_cache_root(xdg_cache_home: Option<&str>, home: &Path) -> PathBuf {
+    match xdg_cache_home {
+        Some(xdg) if !xdg.is_empty() => PathBuf::from(xdg).join("deed"),
+        _ => home.join(".cache").join("deed"),
+    }
+}
+
+/// The Windows cache root from `%LOCALAPPDATA%`.
+///
+/// An empty value names the current directory if turned into a `PathBuf`,
+/// which would put the cache beside whatever the user was doing rather than
+/// under their profile, and would make two shells in different directories
+/// disagree about where the cache is. Treat empty or whitespace-only as
+/// unset.
+#[cfg(any(target_os = "windows", test))]
+fn windows_cache_root(local: Option<&str>) -> Result<PathBuf, io::Error> {
+    match local {
+        Some(value) if !value.trim().is_empty() => {
+            Ok(PathBuf::from(value).join("deed").join("cache"))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "%LOCALAPPDATA% is not set; cannot locate the deed cache",
+        )),
     }
 }
 
@@ -128,6 +152,25 @@ fn home_dir() -> Result<PathBuf, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn an_empty_xdg_cache_home_falls_back_to_home() {
+        let home = Path::new("/home/tester");
+        assert_eq!(
+            linux_cache_root(None, home),
+            PathBuf::from("/home/tester/.cache/deed")
+        );
+        assert_eq!(
+            linux_cache_root(Some(""), home),
+            PathBuf::from("/home/tester/.cache/deed"),
+            "an empty XDG_CACHE_HOME is unset, not the current directory"
+        );
+        assert_eq!(
+            linux_cache_root(Some("/tmp/cache"), home),
+            PathBuf::from("/tmp/cache/deed")
+        );
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[test]
@@ -192,5 +235,23 @@ mod tests {
         assert_eq!(stored, content);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod windows_root_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_localappdata_is_refused_rather_than_becoming_relative() {
+        assert!(windows_cache_root(None).is_err());
+        assert!(windows_cache_root(Some("")).is_err());
+        assert!(windows_cache_root(Some("   ")).is_err());
+        assert_eq!(
+            windows_cache_root(Some("C:\\Users\\tester\\AppData\\Local")).unwrap(),
+            PathBuf::from("C:\\Users\\tester\\AppData\\Local")
+                .join("deed")
+                .join("cache")
+        );
     }
 }
