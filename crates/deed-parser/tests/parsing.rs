@@ -2729,6 +2729,32 @@ fn a_very_long_operator_chain_is_reported_rather_than_building_a_deep_tree() {
     );
 }
 
+#[test]
+fn every_syntactic_context_shares_the_nesting_limit() {
+    let types = format!(
+        "module a\n\nfn f(x: {}Int{}) -> Int {{ 0 }}\n",
+        "List<".repeat(200),
+        ">".repeat(200)
+    );
+    let unary = format!(
+        "module a\n\nfn f() -> Bool {{\n    {}true\n}}\n",
+        "!".repeat(200)
+    );
+    let pattern = format!(
+        "module a\n\nfn f(v: Int) -> Int {{\n    match v {{\n        {}x{} => 1,\n        _ => 0,\n    }}\n}}\n",
+        "ok(".repeat(200),
+        ")".repeat(200)
+    );
+    for source in [types, unary, pattern] {
+        let (_, parsed) = parse_source(&source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::TOO_DEEPLY_NESTED],
+            "one nesting report in this context"
+        );
+    }
+}
+
 /// The limit is far past ordinary code, so a deeply but reasonably nested
 /// declaration still parses.
 #[test]

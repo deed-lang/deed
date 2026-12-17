@@ -424,6 +424,15 @@ impl<'a> Parser<'a> {
         );
     }
 
+    fn enter_nesting(&mut self) -> bool {
+        if self.poisoned || self.depth >= MAX_DEPTH {
+            self.too_deep();
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
     /// Consumes `kind`, or reports what was expected and leaves the stream alone.
     fn expect(&mut self, kind: TokenKind, context: &str) -> Option<Token> {
         if self.at(&kind) {
@@ -1897,11 +1906,9 @@ impl<'a> Parser<'a> {
     // -- types -------------------------------------------------------------
 
     fn parse_type(&mut self) -> Type {
-        if self.poisoned || self.depth >= MAX_DEPTH {
-            self.too_deep();
+        if !self.enter_nesting() {
             return Type::Error(self.span());
         }
-        self.depth += 1;
         let ty = self.parse_type_inner();
         self.depth -= 1;
         ty
@@ -2365,11 +2372,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
-        if self.poisoned || self.depth >= MAX_DEPTH {
-            self.too_deep();
+        if !self.enter_nesting() {
             return Expr::Error(self.span());
         }
-        self.depth += 1;
         let mut chain = 0usize;
         let mut lhs = self.parse_unary();
 
@@ -2411,11 +2416,9 @@ impl<'a> Parser<'a> {
             // so each operator in the chain spends one level of the same
             // budget the recursion spends. The levels are given back before
             // returning.
-            if self.poisoned || self.depth >= MAX_DEPTH {
-                self.too_deep();
+            if !self.enter_nesting() {
                 break;
             }
-            self.depth += 1;
             chain += 1;
             let op_span = self.bump().span;
             if let Some(symbol) = spelled {
@@ -2703,11 +2706,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Expr {
-        if self.poisoned || self.depth >= MAX_DEPTH {
-            self.too_deep();
+        if !self.enter_nesting() {
             return Expr::Error(self.span());
         }
-        self.depth += 1;
         let expr = self.parse_unary_inner();
         self.depth -= 1;
         expr
@@ -3396,11 +3397,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pattern(&mut self) -> Pattern {
-        if self.poisoned || self.depth >= MAX_DEPTH {
-            self.too_deep();
+        if !self.enter_nesting() {
             return Pattern::Error(self.span());
         }
-        self.depth += 1;
         let pattern = self.parse_pattern_inner();
         self.depth -= 1;
         pattern
