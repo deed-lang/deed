@@ -124,6 +124,14 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: -7,
         },
+        // Only one leading sign is allowed. Checking `-` and `+` one after
+        // the other used to let `-+5` consume both signs and return `-5`.
+        Agreed {
+            name: "to_int refuses two leading signs",
+            source: "module a\n\nfn size(text: String) -> Int {\n    match to_int(text) {\n        ok(n) => n,\n        err(why) => 0 - length(why),\n    }\n}\n\nfn answer() -> Int {\n    size(\"-+5\") + size(\"+-\") + size(\"+7\")\n}\n\ntest \"two signs are not a number\" {\n    assert size(\"-+5\") == 0 - 21\n    assert size(\"+-\") == 0 - 20\n    assert size(\"+7\") == 7\n    assert answer() == 0 - 34\n}\n",
+            call: "answer",
+            expect: -34,
+        },
         Agreed {
             name: "one function calling another calling another",
             source: "module a\n\nfn one() -> Int { 1 }\n\nfn two() -> Int { one() + one() }\n\nfn answer() -> Int { two() + two() }\n\ntest \"calls compose\" {\n    assert answer() == 4\n}\n",
