@@ -2754,6 +2754,9 @@ fn collect_expr_spans(offset: u32, expr: &Expr, spans: &mut Vec<Span>) -> bool {
         Expr::Unary { operand, .. } => {
             collect_expr_spans(offset, operand, spans);
         }
+        Expr::Try { operand, .. } => {
+            collect_expr_spans(offset, operand, spans);
+        }
         Expr::Binary { lhs, rhs, .. } => {
             if !collect_expr_spans(offset, lhs, spans) {
                 collect_expr_spans(offset, rhs, spans);
