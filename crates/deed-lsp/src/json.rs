@@ -99,7 +99,16 @@ impl Json {
                 // Integers are written as integers. An editor that reads an id
                 // back as `1.0` is within its rights to call it a different
                 // request from `1`.
-                if value.fract() == 0.0 && value.is_finite() {
+                // Only numbers that fit in an `i64` can be written from the
+                // cast; a cast saturates, so a larger JSON number (for
+                // example an id written `1e30`) was echoed back as
+                // `9223372036854775807`. The upper bound is exclusive because
+                // `i64::MAX as f64` rounds up to 2^63.
+                if value.fract() == 0.0
+                    && value.is_finite()
+                    && *value >= -9_223_372_036_854_775_808.0
+                    && *value < 9_223_372_036_854_775_808.0
+                {
                     let _ = write!(out, "{}", *value as i64);
                 } else {
                     let _ = write!(out, "{value}");
@@ -215,6 +224,12 @@ impl Parser {
         ch
     }
 
+    fn skip_digits(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.bump();
+        }
+    }
+
     fn skip_space(&mut self) {
         while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
             self.pos += 1;
@@ -315,28 +330,41 @@ impl Parser {
         if self.peek() == Some('-') {
             self.pos += 1;
         }
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-            self.pos += 1;
+        // JSON has no leading zeros and no empty integer or fraction part.
+        // Accepting them here means a malformed message is answered as if it
+        // were valid, and the client gets an answer about a request it did not
+        // send in a shape JSON-RPC does not define.
+        match self.peek() {
+            Some('0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    return Err(self.error("leading zeros are not allowed"));
+                }
+            }
+            Some(c) if c.is_ascii_digit() => self.skip_digits(),
+            _ => return Err(self.error("not a number")),
         }
         if self.peek() == Some('.') {
             self.pos += 1;
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.pos += 1;
+            if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                return Err(self.error("expected a digit after the decimal point"));
             }
+            self.skip_digits();
         }
         if matches!(self.peek(), Some('e' | 'E')) {
             self.pos += 1;
             if matches!(self.peek(), Some('+' | '-')) {
                 self.pos += 1;
             }
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.pos += 1;
+            if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                return Err(self.error("expected a digit in the exponent"));
             }
+            self.skip_digits();
         }
         let text: String = self.chars[start..self.pos].iter().collect();
         match text.parse::<f64>() {
-            Ok(value) => Ok(Json::Number(value)),
-            Err(_) => Err(self.error("not a number")),
+            Ok(value) if value.is_finite() => Ok(Json::Number(value)),
+            _ => Err(self.error("not a number")),
         }
     }
 
@@ -348,6 +376,9 @@ impl Parser {
                 None => return Err(self.error("unterminated string")),
                 Some('"') => return Ok(out),
                 Some('\\') => out.push(self.escape()?),
+                Some(c) if (c as u32) < 0x20 => {
+                    return Err(self.error("unescaped control character in a string"));
+                }
                 Some(c) => out.push(c),
             }
         }
@@ -479,6 +510,18 @@ mod tests {
     }
 
     #[test]
+    fn numbers_follow_the_json_grammar() {
+        for text in [
+            "0", "-0", "1", "-1", "12", "0.5", "-0.25", "1e3", "1E-2", "2.5e+1",
+        ] {
+            assert!(parse(text).is_ok(), "should parse `{text}`");
+        }
+        for text in ["-", "01", "-01", "1.", "1.e2", ".5", "1e", "1e+", "1e999"] {
+            assert!(parse(text).is_err(), "should refuse `{text}`");
+        }
+    }
+
+    #[test]
     fn nesting_past_the_limit_is_an_error_rather_than_a_stack_overflow() {
         let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
         let error = parse(&deep).expect_err("a hundred thousand brackets should be refused");
@@ -488,6 +531,66 @@ mod tests {
         assert!(
             parse(&ordinary).is_ok(),
             "32 levels is ordinary protocol nesting"
+        );
+    }
+}
+
+#[cfg(test)]
+mod control_character_tests {
+    use super::parse;
+
+    #[test]
+    fn raw_control_characters_are_refused_inside_strings() {
+        for text in ["\"a\nb\"", "\"a\tb\"", "\"a\rb\"", "{\"a\u{0000}b\": 1}"] {
+            assert!(
+                parse(text).is_err(),
+                "should refuse raw control character: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_control_characters_are_still_accepted() {
+        let value = parse("\"a\\nb\\tc\"").unwrap();
+        assert_eq!(value.as_str(), Some("a\nb\tc"));
+    }
+}
+
+#[cfg(test)]
+mod large_number_tests {
+    use super::{Json, parse};
+
+    #[test]
+    fn large_numbers_are_not_saturated_to_the_integer_range() {
+        for text in ["1e30", "-1e30", "9223372036854775808", "1e300"] {
+            let value = parse(text).unwrap();
+            let written = value.to_text();
+            assert_ne!(written, i64::MAX.to_string(), "{text} was clamped");
+            assert_ne!(written, i64::MIN.to_string(), "{text} was clamped");
+            let again = parse(&written).unwrap_or_else(|_| panic!("{written} is not JSON"));
+            let Json::Number(before) = value else {
+                panic!("expected a number");
+            };
+            let Json::Number(after) = again else {
+                panic!("expected a number");
+            };
+            assert_eq!(before, after, "{text} round-tripped to {written}");
+        }
+    }
+
+    #[test]
+    fn ordinary_integer_ids_still_write_without_a_fraction() {
+        assert_eq!(parse("42").unwrap().to_text(), "42");
+        assert_eq!(parse("-7").unwrap().to_text(), "-7");
+    }
+
+    #[test]
+    fn fractional_and_boundary_numbers_keep_their_text() {
+        assert_eq!(parse("0.5").unwrap().to_text(), "0.5");
+        assert_eq!(parse("-0.5").unwrap().to_text(), "-0.5");
+        assert_eq!(
+            parse("-9223372036854775808").unwrap().to_text(),
+            "-9223372036854775808"
         );
     }
 }
