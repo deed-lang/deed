@@ -90,3 +90,31 @@ pub fn json_report_with_timings(
 
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn timings_are_reported_in_milliseconds() {
+        let mut sources = SourceMap::new();
+        let mut checked = crate::check_text(&mut sources, "a.deed", "module a\n".to_string());
+        checked.timings = crate::Timings {
+            lex: Duration::from_millis(2),
+            parse: Duration::from_millis(3),
+            resolve: Duration::from_millis(4),
+            typeck: Duration::from_millis(5),
+            effects: Duration::from_millis(6),
+        };
+        let text = json_report_with_timings(&sources, &[checked], false, true);
+        let line = text
+            .lines()
+            .find(|line| line.contains("\"kind\":\"timings\""))
+            .expect("a timings line");
+        assert_eq!(
+            line,
+            "{\"kind\":\"timings\",\"files\":1,\"total_ms\":20.000,\"lex_ms\":2.000,\"parse_ms\":3.000,\"resolve_ms\":4.000,\"typeck_ms\":5.000,\"effects_ms\":6.000}"
+        );
+    }
+}
