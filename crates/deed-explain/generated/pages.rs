@@ -631,8 +631,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED4018",
         name: "PATTERN_MISMATCH",
         text: "A pattern that cannot match the thing it is applied to.",
-        example: Some("module a\n\nfn f(n: Int) -> Int {\n  match n {\n    ok(x) => x,\n    err(e) => 0,\n  }\n}\n"),
-        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+        example: Some("module a\n\nuse other.{Tone, Plain, Loud}\n\nfn f(t: Tone) -> Int {\n  match t {\n    Loud(volume) => volume,\n    Plain => 0,\n  }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/modules.rs"),
     },
     Page {
         code: "DEED4019",
