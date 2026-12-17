@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4033",
+        name: "REFUTABLE_LET",
+        text: "A `let` whose pattern does not always match.\n\n`let` has no second arm, so a refutable pattern leaves every name it names\nunbound when the shape does not match, and the failure appears later as a\nname that resolves to nothing at run time. Records have one shape and can\nbe taken apart with `let`; a choice variant, a `Result`, a literal or a\nboolean needs a `match`.",
+        example: Some("module a\n\nfn f(r: Result<Int, String>) -> Int {\n    let ok(x) = r\n    x\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4041",
         name: "DUPLICATE_PATTERN_FIELD",
         text: "A record or variant pattern that names the same field twice.\n\nA pattern is how a value is taken apart, and naming one field twice leaves\ntwo binders or two nested patterns for one field. The interpreter bound\nboth from the same value and the compiled backend lowered both reads, so\nthe program had an ambiguous answer the checker never mentioned. Each\nfield is matched once.",

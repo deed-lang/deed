@@ -3020,6 +3020,21 @@ impl<'a> Checker<'a> {
                     None => init_ty,
                 };
                 self.bind_pattern(pattern, &bound);
+                if !self.pattern_always_matches(pattern) {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::REFUTABLE_LET,
+                            self.file,
+                            pattern.span(),
+                            "this pattern does not always match, and a `let` has no second arm",
+                        )
+                        .with_primary_label("this `let` pattern can fail")
+                        .with_note(
+                            "a record has one shape and can be taken apart here; a choice \
+                             variant, a `Result`, a literal or a boolean needs `match`",
+                        ),
+                    );
+                }
 
                 // Naming a value should not lose what was known about it.
                 // Without this, `let n = f()` throws away the contract the
@@ -5337,6 +5352,59 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether a pattern matches every value of its type.
+    ///
+    /// A `let` has no second arm, so only these patterns may appear there.
+    /// An unresolved name or an error pattern counts as matching to avoid a
+    /// second complaint about one mistake.
+    fn pattern_always_matches(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Wildcard(_) | Pattern::Error(_) => true,
+            Pattern::Path { segments, .. } => {
+                let Some(only) = segments.first() else {
+                    return false;
+                };
+                if segments.len() != 1 {
+                    return false;
+                }
+                match self.def_of(only) {
+                    // A bare variant is refutable, and anything else a path
+                    // resolved to is diagnosed by an earlier pass.
+                    Some(def) => self.resolutions.def(def).kind != DefKind::Variant,
+                    None => true,
+                }
+            }
+            Pattern::Record { path, fields, .. } => {
+                let Some(last) = path.last() else {
+                    return false;
+                };
+                let Some(def) = self.resolutions.resolution(last.span) else {
+                    return true;
+                };
+                let is_record = self.resolutions.def(def).kind == DefKind::Record
+                    || (self.resolutions.def(def).kind == DefKind::Import
+                        && self
+                            .resolutions
+                            .import(def)
+                            .is_some_and(|export| export.kind == ExportKind::Record));
+                if !is_record {
+                    return false;
+                }
+                fields.iter().all(|field| {
+                    field
+                        .pattern
+                        .as_ref()
+                        .is_none_or(|pattern| self.pattern_always_matches(pattern))
+                })
+            }
+            Pattern::Int { .. }
+            | Pattern::Str { .. }
+            | Pattern::Bool { .. }
+            | Pattern::Tuple { .. }
+            | Pattern::OneOf { .. } => false,
         }
     }
 
