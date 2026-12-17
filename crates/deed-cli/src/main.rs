@@ -1073,12 +1073,10 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
     let mut used_names: HashSet<String> = HashSet::new();
     for id in &needed {
         let base = to_kebab(&program.layout(*id).name);
-        let mut name = base.clone();
-        let mut suffix = 2;
-        while !used_names.insert(name.clone()) {
-            name = format!("{base}-{suffix}");
-            suffix += 1;
-        }
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .find(|candidate| used_names.insert(candidate.clone()))
+            .expect("some suffix is unused");
         layout_names.insert(*id, name);
     }
 
@@ -3298,6 +3296,46 @@ mod component_tests {
                 "\n",
                 "world component {\n",
                 "    export keep: func(p0: pair-int-str, p1: result-int-str) -> pair-int-str;\n",
+                "}\n",
+            )
+        );
+    }
+
+    #[test]
+    fn colliding_instantiated_layout_names_stay_distinct_inside_lists() {
+        let mut program = Program::new();
+        let first = program.add_layout(record("Pair<Int, Str>", vec![("left", Ty::Int)]));
+        let second = program.add_layout(record("pair_int_str", vec![("middle", Ty::Str)]));
+        let third = program.add_layout(record("Pair_Int_Str", vec![("right", Ty::Bool)]));
+        program.add_function(Function::new(
+            "keep",
+            vec![
+                Ty::List(Box::new(Ty::Aggregate(first))),
+                Ty::Aggregate(second),
+            ],
+            Ty::List(Box::new(Ty::Aggregate(third))),
+        ));
+
+        let wit = generate_wit("collide", &program);
+        assert_eq!(
+            wit,
+            concat!(
+                "package deed:collide;\n",
+                "\n",
+                "record pair-int-str {\n",
+                "    left: s64,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-2 {\n",
+                "    middle: string,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-3 {\n",
+                "    right: bool,\n",
+                "}\n",
+                "\n",
+                "world component {\n",
+                "    export keep: func(p0: list<pair-int-str>, p1: pair-int-str-2) -> list<pair-int-str-3>;\n",
                 "}\n",
             )
         );
