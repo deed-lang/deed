@@ -98,6 +98,11 @@ impl Session {
                     let why = format!("`{program}` is not a file");
                     return (vec![self.refused(seq, command, &why)], Next::Continue);
                 }
+                // A relaunch replaces the running program. Let go of the old
+                // one and forget how much output it had already reported, or
+                // the new program's lines would be mistaken for lines the
+                // client has seen.
+                self.finish_running();
                 self.program = Some(path);
                 self.stop_on_entry = arguments
                     .and_then(|arguments| arguments.get("stopOnEntry"))
@@ -184,10 +189,7 @@ impl Session {
             }
 
             "disconnect" | "terminate" => {
-                if let Some(running) = &mut self.running {
-                    running.finish();
-                }
-                self.running = None;
+                self.finish_running();
                 (vec![self.responded(seq, command, Json::Null)], Next::Stop)
             }
 
@@ -198,8 +200,22 @@ impl Session {
         }
     }
 
+    /// Lets go of a running program and forgets what the last one reported.
+    ///
+    /// A debug session can launch again, or run a second time after finishing
+    /// once. The output count and the held stack belong to the run that is
+    /// ending, not to the session.
+    fn finish_running(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            running.finish();
+        }
+        self.stopped = None;
+        self.reported = 0;
+    }
+
     /// Starts the program, and runs it to its first stop.
     fn start(&mut self) -> Vec<Json> {
+        self.finish_running();
         let Some(program) = self.program.clone() else {
             return vec![self.event(
                 "output",

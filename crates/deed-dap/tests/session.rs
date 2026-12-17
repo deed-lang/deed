@@ -520,6 +520,34 @@ fn what_a_program_printed_before_it_stopped_arrives_with_the_stop() {
     assert_eq!(written(&carried_on), Vec::<String>::new());
 }
 
+/// A session that finishes one run and launches again has to report the new
+/// program's output from the beginning. The count of already-reported lines
+/// belonged to the finished run, and the second program's first line was
+/// skipped as if the client had seen it.
+#[test]
+fn relaunching_a_session_reports_the_new_run_from_the_beginning() {
+    let mut run = Debugging::new("relaunch", PRINTING);
+    let first = run.launched(&[], false);
+    assert_eq!(written(&first), vec!["before\n"]);
+    assert_eq!(events(&first), vec!["output", "exited", "terminated"]);
+
+    let program = run.program.to_string_lossy().to_string();
+    run.ask(
+        "launch",
+        Json::object(vec![
+            ("program", Json::string(program)),
+            ("stopOnEntry", Json::Bool(false)),
+        ]),
+    );
+    let second = run.ask("configurationDone", Json::Null);
+    assert_eq!(
+        written(&second),
+        vec!["before\n"],
+        "the second run's output was swallowed by the first run's count"
+    );
+    assert_eq!(events(&second), vec!["output", "exited", "terminated"]);
+}
+
 const PRINTING: &str = "module app\n\
      \n\
      fn main(sys: System) -> Int\n\
