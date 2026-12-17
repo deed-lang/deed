@@ -1032,6 +1032,38 @@ fn a_type_mismatch_on_an_imported_param_points_at_the_other_file() {
     );
 }
 
+#[test]
+fn unchanged_tells_imported_effects_from_imported_records() {
+    let deps = universe_of(&[
+        "module other\n\neffect E { fn op() -> () }\n",
+        "module shapes\n\nrecord R { n: Int }\n",
+    ]);
+    check_ok_in(
+        "module a\n\nuse other.{E}\n\n\
+         fn f() -> Int\n\
+         \x20 uses E.op,\n\
+         \x20 ensures ok => unchanged(E),\n\
+         {\n\
+         \x20   E.op()\n\
+         \x20   1\n\
+         }\n",
+        &deps,
+    );
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse shapes.{R}\n\n\
+         fn f() -> Int\n\
+         \x20 ensures ok => unchanged(R),\n\
+         { 1 }\n",
+        &deps,
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::UNCHANGED_NEEDS_EFFECT),
+        "{text}"
+    );
+    assert!(text.contains("`R` is import, not an effect"), "{text}");
+}
+
 // -- refinements -----------------------------------------------------------
 
 #[test]
