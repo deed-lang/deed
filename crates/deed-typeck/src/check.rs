@@ -3408,6 +3408,10 @@ impl<'a> Checker<'a> {
                 if let Some(def) = self.resolutions.resolution(name.span) {
                     return match self.resolutions.def(def).kind {
                         DefKind::Variant => self.variant_ty(def),
+                        DefKind::EffectOp => {
+                            self.not_a_value(name, "an effect operation");
+                            Ty::Unknown
+                        }
                         _ => Ty::Unknown,
                     };
                 }

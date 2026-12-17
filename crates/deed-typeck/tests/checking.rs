@@ -1633,6 +1633,22 @@ fn naming_a_type_as_a_value_is_reported_with_its_wording() {
     assert!(text.contains("`Int` cannot be used here"), "{text}");
 }
 
+#[test]
+fn naming_an_effect_operation_as_a_value_is_reported() {
+    let (sources, checked) =
+        check_source("module a\n\neffect E { fn op() -> () }\n\nfn f() -> Int { E.op }\n");
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::NOT_A_VALUE),
+        "{:?}",
+        codes_of(&checked.diagnostics)
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        text.contains("`op` is an effect operation, not a value"),
+        "{text}"
+    );
+}
+
 /// `Int.max` is the same shape and a different question: what is being reached
 /// for is the number, and there is one. Answering "`Int` is a type" is true
 /// and leaves the reader where they were, and so did answering with the digits
