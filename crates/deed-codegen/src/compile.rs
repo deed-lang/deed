@@ -1282,9 +1282,9 @@ impl<'a> Builder<'a> {
     fn store_word(&mut self, address: u32, offset: u32, value: &Expr) -> Result<(), Unsupported> {
         let ty = self.ty_of(value)?;
         let Some(width) = val_type(&ty) else {
-            // Nothing to store, and nothing to evaluate it onto the stack
-            // for either, so this leaves a hole a reader of the memory would
-            // never look at.
+            // Nothing to store, but the expression still runs: a Unit value
+            // can call functions, perform effects or fail a contract.
+            self.expr(value)?;
             return Ok(());
         };
 
