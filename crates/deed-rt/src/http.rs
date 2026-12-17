@@ -206,7 +206,9 @@ fn parse(raw: &[u8], address: &str) -> Result<Response, String> {
     let chunked = lines.any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
             name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
+                && value
+                    .split(',')
+                    .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
         })
     });
 
@@ -412,5 +414,30 @@ mod tests {
         });
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
         read_all(&mut stream, "test", limit)
+    }
+}
+
+#[cfg(test)]
+mod transfer_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn a_transfer_coding_that_merely_contains_chunked_is_not_chunked() {
+        let answer = parse(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n2\r\nok",
+            "test",
+        )
+        .expect("a body framed some other way is still an answer");
+        assert_eq!(answer.body, "2\r\nok");
+    }
+
+    #[test]
+    fn chunked_is_found_in_a_list_of_codings() {
+        let answer = parse(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(answer.body, "ok");
     }
 }
