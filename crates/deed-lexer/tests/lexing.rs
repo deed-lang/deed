@@ -156,6 +156,10 @@ fn a_decimal_literal_still_validates_its_whole_part() {
     let (_, empty) = lex("0x.5");
     assert_eq!(codes_of(&empty.diagnostics), vec![codes::MALFORMED_NUMBER]);
     assert_eq!(empty.tokens[0].kind, TokenKind::Int(0));
+
+    let (_, limit) = lex("9223372036854775808.5");
+    assert_eq!(codes_of(&limit.diagnostics), vec![codes::NO_FLOAT_LITERAL]);
+    assert_eq!(limit.tokens[0].kind, TokenKind::Int(i64::MAX));
 }
 
 #[test]
