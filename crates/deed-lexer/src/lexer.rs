@@ -239,8 +239,11 @@ impl<'a> Lexer<'a> {
                 }
                 (Some('/'), Some('/')) => {
                     let start = self.pos;
+                    // `matches!` rather than `==` on purpose: a mutated
+                    // comparison here would never break and hang the lexer,
+                    // which is a worse failure than a wrong token.
                     while let Some(c) = self.peek() {
-                        if c == '\n' || c == '\r' {
+                        if matches!(c, '\n' | '\r') {
                             break;
                         }
                         self.bump();
