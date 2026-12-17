@@ -33,6 +33,8 @@ pub enum Refused {
     Outside,
     /// Nothing is there, which is not an attack, just an absence.
     Missing,
+    /// A name Windows treats as a device rather than a file in the directory.
+    Reserved,
 }
 
 impl Refused {
@@ -53,8 +55,28 @@ impl Refused {
                 format!("`{name}` resolves outside the directory, so it is refused")
             }
             Refused::Missing => format!("`{name}` is not there"),
+            Refused::Reserved => {
+                format!("`{name}` is a device name, not a file inside the directory")
+            }
         }
     }
+}
+
+/// Whether a name is one of the DOS device names Windows reserves.
+///
+/// Checked on every platform, like the separator rule above: two platforms
+/// disagreeing about what a name means is how a directory sandbox holds on one
+/// and not the other. A name before the first dot is what decides it, so
+/// `NUL.txt` is the device too, and trailing spaces and dots are ignored the
+/// way Windows ignores them.
+fn reserved_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4 && matches!(&bytes[..3], b"COM" | b"LPT") && matches!(bytes[3], b'1'..=b'9')
 }
 
 /// Checks a name without touching the filesystem.
@@ -74,6 +96,9 @@ fn check_name(name: &str) -> Result<(), Refused> {
     // is not something to hand to a security check.
     if name.contains('/') || name.contains('\\') {
         return Err(Refused::NotOneComponent);
+    }
+    if reserved_device(name) {
+        return Err(Refused::Reserved);
     }
 
     let path = Path::new(name);
@@ -179,6 +204,23 @@ mod tests {
         assert_eq!(check_name("a\\b"), Err(Refused::NotOneComponent));
         assert_eq!(check_name("../etc/passwd"), Err(Refused::NotOneComponent));
         assert_eq!(check_name("..\\..\\windows"), Err(Refused::NotOneComponent));
+    }
+
+    #[test]
+    fn windows_device_names_are_refused_everywhere() {
+        for name in [
+            "NUL", "nul", "NUL.txt", "NUL .txt", "CON", "con.log", "PRN", "AUX", "COM1", "com9",
+            "LPT1", "lpt9.txt",
+        ] {
+            assert_eq!(
+                check_name(name),
+                Err(Refused::Reserved),
+                "`{name}` names a device on Windows, not a file"
+            );
+        }
+        for name in ["COM0", "COM10", "LPT0", "console", "nulldevice"] {
+            assert!(check_name(name).is_ok(), "`{name}` is an ordinary name");
+        }
     }
 
     #[test]
