@@ -3588,23 +3588,51 @@ impl<'a> Checker<'a> {
         let Some(def) = self.def_of(ident) else {
             return;
         };
-        if self.resolutions.def(def).kind != DefKind::Handler {
-            return;
+        match self.resolutions.def(def).kind {
+            DefKind::Handler => {
+                let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
+                    return;
+                };
+                let state = state.clone();
+                let name = self.types.name_of(def).to_string();
+                let declared_here = self.resolutions.def(def).span;
+                self.check_literal_fields(
+                    &state,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((None, declared_here)),
+                );
+            }
+            DefKind::Import => {
+                let Some(module) = self.resolutions.import_module(def).map(str::to_string) else {
+                    return;
+                };
+                let name = self.resolutions.def(def).name.clone();
+                let Some(SurfaceItem::Handler {
+                    state,
+                    state_spans,
+                    declared: at,
+                }) = self.world.get(&module, &name)
+                else {
+                    return;
+                };
+                let state = state.clone();
+                let state_spans = state_spans.clone();
+                let at = *at;
+                let declared = external_fields(&state, Some((&state_spans, at.file)));
+                self.check_literal_fields(
+                    &declared,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((Some(at.file), at.span)),
+                );
+            }
+            _ => {}
         }
-        let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
-            return;
-        };
-        let state = state.clone();
-        let name = self.types.name_of(def).to_string();
-        let declared_here = self.resolutions.def(def).span;
-        self.check_literal_fields(
-            &state,
-            &[],
-            ident.span,
-            &name,
-            0,
-            Some((None, declared_here)),
-        );
     }
 
     /// Refuses a closure that names the handler state around it.
