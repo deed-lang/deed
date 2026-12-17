@@ -2755,6 +2755,48 @@ fn a_qualified_variant_with_no_payload_is_a_value() {
     );
 }
 
+/// A type parameter and a row variable live in signatures, not in the value
+/// world. Naming one as a value used to fall through to `Unknown`, or absorb
+/// everything, and fail only when the interpreter looked it up.
+#[test]
+fn type_parameters_and_row_variables_are_not_values() {
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         fn f<T>(x: T) -> T { T }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::NOT_A_VALUE),
+        "{text}"
+    );
+    assert!(
+        text.contains("`T` is a type parameter, not a value"),
+        "{text}"
+    );
+
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         fn f<uses r>(g: Fn() uses r -> Int) -> Int {\n\
+         \x20   let x = r\n\
+         \x20   0\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::NOT_A_VALUE),
+        "{text}"
+    );
+    assert!(
+        text.contains("`r` is a row variable, not a value"),
+        "{text}"
+    );
+
+    check_ok(
+        "module a\n\n\
+         fn identity<T>(x: T) -> T { x }\n",
+    );
+}
+
 #[test]
 fn let_patterns_understand_imported_records_and_non_records() {
     let deps = universe_of(&[
