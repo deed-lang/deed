@@ -98,6 +98,11 @@ impl Session {
                     let why = format!("`{program}` is not a file");
                     return (vec![self.refused(seq, command, &why)], Next::Continue);
                 }
+                // A relaunch replaces the running program. Let go of the old
+                // one and forget how much output it had already reported, or
+                // the new program's lines would be mistaken for lines the
+                // client has seen.
+                self.finish_running();
                 self.program = Some(path);
                 self.stop_on_entry = arguments
                     .and_then(|arguments| arguments.get("stopOnEntry"))
@@ -147,8 +152,13 @@ impl Session {
                     Json::Array(vec![Json::object(vec![
                         ("name", Json::string("Locals")),
                         // Zero means "nothing to expand", so a reference is
-                        // one more than the frame it stands for.
-                        ("variablesReference", Json::number(frame + 1)),
+                        // one more than the frame it stands for. A client can
+                        // send any i64; an impossible frame gets no reference
+                        // rather than an overflowing addition.
+                        (
+                            "variablesReference",
+                            Json::number(frame.checked_add(1).unwrap_or(0)),
+                        ),
                         ("expensive", Json::Bool(false)),
                     ])]),
                 )]);
@@ -184,10 +194,7 @@ impl Session {
             }
 
             "disconnect" | "terminate" => {
-                if let Some(running) = &mut self.running {
-                    running.finish();
-                }
-                self.running = None;
+                self.finish_running();
                 (vec![self.responded(seq, command, Json::Null)], Next::Stop)
             }
 
@@ -198,8 +205,22 @@ impl Session {
         }
     }
 
+    /// Lets go of a running program and forgets what the last one reported.
+    ///
+    /// A debug session can launch again, or run a second time after finishing
+    /// once. The output count and the held stack belong to the run that is
+    /// ending, not to the session.
+    fn finish_running(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            running.finish();
+        }
+        self.stopped = None;
+        self.reported = 0;
+    }
+
     /// Starts the program, and runs it to its first stop.
     fn start(&mut self) -> Vec<Json> {
+        self.finish_running();
         let Some(program) = self.program.clone() else {
             return vec![self.event(
                 "output",
@@ -345,7 +366,10 @@ impl Session {
         let Some(stopped) = &self.stopped else {
             return empty;
         };
-        let Ok(index) = usize::try_from(reference - 1) else {
+        let Some(adjusted) = reference.checked_sub(1) else {
+            return empty;
+        };
+        let Ok(index) = usize::try_from(adjusted) else {
             return empty;
         };
         let Some(frame) = stopped.frames.get(index) else {
@@ -438,8 +462,8 @@ impl Session {
     }
 
     fn zero_based(&self, line: i64) -> u32 {
-        let zero = line - i64::from(self.lines_start_at_1);
-        u32::try_from(zero.max(0)).unwrap_or(0)
+        let zero = line.saturating_sub(i64::from(self.lines_start_at_1));
+        u32::try_from(zero.max(0)).unwrap_or(u32::MAX)
     }
 
     // -- messages ----------------------------------------------------------

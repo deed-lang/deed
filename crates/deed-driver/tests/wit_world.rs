@@ -427,3 +427,44 @@ fn a_program_that_only_reads_does_not_ask_to_send() {
     );
     assert!(!world.contains("send"), "{world}");
 }
+
+/// An effect that names an interface with `from` imports that interface, the
+/// same one `deed build --component` writes into the component world. The
+/// driver's world used to ignore the clause and import `deed:random` instead.
+#[test]
+fn an_effect_that_names_an_interface_imports_that_interface() {
+    let world = world_for(
+        "module main\n\n\
+         effect Random from \"wasi:random/random\" {\n\
+           fn roll() -> Int\n\
+         }\n\n\
+         fn main() -> Int\n\
+           uses\n\
+             Random.roll,\n\
+         {\n\
+           Random.roll()\n\
+         }\n",
+    );
+    assert!(
+        world.contains("  import wasi:random/random.roll;\n"),
+        "{world}"
+    );
+    assert!(!world.contains("deed:random"), "{world}");
+}
+
+#[test]
+fn an_effect_without_an_interface_keeps_the_deed_namespace() {
+    let world = world_for(
+        "module main\n\n\
+         effect Log {\n\
+           fn note() -> ()\n\
+         }\n\n\
+         fn main() -> ()\n\
+           uses\n\
+             Log.note,\n\
+         {\n\
+           Log.note()\n\
+         }\n",
+    );
+    assert!(world.contains("  import deed:log.note;\n"), "{world}");
+}
