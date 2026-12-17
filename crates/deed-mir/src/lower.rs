@@ -1484,6 +1484,12 @@ fn names_in(expr: &ast::Expr, out: &mut Vec<Span>) {
         }
         ast::Expr::Block(block) => names_in_block(block, out),
         ast::Expr::Closure { body, .. } => names_in(body, out),
+        ast::Expr::With { handlers, body, .. } => {
+            for handler in handlers {
+                names_in(handler, out);
+            }
+            names_in_block(body, out);
+        }
         _ => {}
     }
 }
