@@ -204,7 +204,7 @@ pub static PAGES: &[Page] = &[
         code: "DEED1002",
         name: "UNTERMINATED_STRING",
         text: "A string literal that reached a newline or end of file before its closing quote.",
-        example: Some("let a = \"oops\nlet b = 1"),
+        example: Some("\"oops\r\nlet b = 1"),
         example_source: Some("crates/deed-lexer/tests/lexing.rs"),
     },
     Page {
