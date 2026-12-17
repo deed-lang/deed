@@ -5,7 +5,7 @@
 //! `deed-cli`'s own JSON output is this function, called and written to
 //! stdout; nothing about the shape lives twice.
 
-use deed_diagnostics::{SourceMap, render_json};
+use deed_diagnostics::{SourceMap, json_string, render_json};
 
 use crate::{Checked, ObligationReport};
 
@@ -54,12 +54,12 @@ pub fn json_report_with_timings(
                     None => "null".to_string(),
                 };
                 out.push_str(&format!(
-                    "{{\"kind\":\"obligation\",\"tier\":\"{}\",\"file\":\"{}\",\"line\":{},\"column\":{},\"subject\":\"{}\",\"reason\":{}}}\n",
+                    "{{\"kind\":\"obligation\",\"tier\":\"{}\",\"file\":{},\"line\":{},\"column\":{},\"subject\":{},\"reason\":{}}}\n",
                     tier.name(),
-                    file.name(),
+                    json_string(file.name()),
                     location.line,
                     location.column,
-                    subject,
+                    json_string(subject),
                     reason
                 ));
             }
@@ -116,5 +116,28 @@ mod tests {
             line,
             "{\"kind\":\"timings\",\"files\":1,\"total_ms\":20.000,\"lex_ms\":2.000,\"parse_ms\":3.000,\"resolve_ms\":4.000,\"typeck_ms\":5.000,\"effects_ms\":6.000}"
         );
+    }
+
+    /// File names and subjects are strings from the user's tree; they have to
+    /// be escaped like every other JSON string.
+    #[test]
+    fn a_quoted_file_name_does_not_break_the_obligation_report() {
+        let mut sources = SourceMap::new();
+        let name = "weird\"name.deed";
+        let file = sources.add(
+            name,
+            "module a\n\ntype P = Int where value > 0\n\nfn f(n: Int) -> P { n }\n",
+        );
+        let checks = crate::check_all(&sources, &[file]);
+        let text = json_report(&sources, &checks, true);
+        let line = text
+            .lines()
+            .find(|line| line.contains("\"kind\":\"obligation\""))
+            .expect("the function has a refinement obligation");
+        assert!(
+            line.contains("\"file\":\"weird\\\"name.deed\""),
+            "the quote in the file name is escaped: {line}"
+        );
+        assert!(line.ends_with('}'), "{line}");
     }
 }
