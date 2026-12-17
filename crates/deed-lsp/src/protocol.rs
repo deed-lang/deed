@@ -221,6 +221,16 @@ mod tests {
     }
 
     #[test]
+    fn a_content_length_at_the_limit_reaches_the_body_read() {
+        let text = "Content-Length: 67108864\r\n\r\n";
+        let mut input = BufReader::new(text.as_bytes());
+        match read_message(&mut input) {
+            Err(ReadError::Io(_)) => {}
+            other => panic!("the body read should start, not refuse the frame: {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_body_that_is_not_json_is_malformed_rather_than_ignored() {
         let text = framed("{not json}");
         let mut input = BufReader::new(text.as_bytes());
