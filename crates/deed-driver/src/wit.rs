@@ -71,9 +71,11 @@ pub fn wit_world_for(checked: &Checked) -> String {
         })
         .map(|item| {
             let effect_name = checked.resolutions.def(item.effect).name.to_lowercase();
+            let namespace = effect_interface(checked, item.effect)
+                .unwrap_or_else(|| format!("deed:{effect_name}"));
             match &item.operation {
-                Some(operation) => format!("  import deed:{effect_name}.{operation};"),
-                None => format!("  import deed:{effect_name};"),
+                Some(operation) => format!("  import {namespace}.{operation};"),
+                None => format!("  import {namespace};"),
             }
         })
         .collect();
@@ -85,4 +87,21 @@ pub fn wit_world_for(checked: &Checked) -> String {
     }
     world.push_str("}\n");
     world
+}
+
+/// The interface an effect declaration names with `from`, when it is one the
+/// checked module declares itself.
+fn effect_interface(checked: &Checked, effect: deed_resolve::DefId) -> Option<String> {
+    checked.module.items.iter().find_map(|item| {
+        let Item::Effect(declaration) = item else {
+            return None;
+        };
+        let resolved = checked.resolutions.resolution(declaration.name.span)?;
+        (resolved == effect).then(|| {
+            declaration
+                .interface
+                .as_ref()
+                .map(|interface| interface.name.clone())
+        })?
+    })
 }
