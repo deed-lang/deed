@@ -1612,6 +1612,49 @@ fn running_something_with_no_main_is_a_usage_error() {
     assert!(stderr(&output).contains("no `main`"));
 }
 
+/// The runner hands `main` the one `System` capability. A parameter declared
+/// `Int` used to receive that capability: the interpreter stopped inside a
+/// checked file with a "check has a hole" message, and the compiled backend
+/// passed a capability handle into arithmetic. `main` may take no parameters
+/// or one `System`.
+#[test]
+fn run_refuses_main_parameters_that_are_not_a_system() {
+    let scratch = Scratch::new("main-signature");
+    let bad = [
+        ("int.deed", "module a\n\nfn main(n: Int) -> Int { n + 1 }\n"),
+        (
+            "two.deed",
+            "module a\n\nfn main(sys: System, n: Int) -> Int { n }\n",
+        ),
+        (
+            "string.deed",
+            "module a\n\nfn main(s: String) -> Int { 0 }\n",
+        ),
+    ];
+    for (name, source) in bad {
+        let file = scratch.write(name, source);
+        for flags in [vec![], vec!["--compiled"]] {
+            let mut args = vec!["run"];
+            args.extend(flags);
+            args.push(file.to_str().unwrap());
+            let output = run(&args);
+            assert_eq!(code(&output), 2, "{}{}", stdout(&output), stderr(&output));
+            let text = stderr(&output);
+            assert!(text.contains("`main`"), "{text}");
+            assert!(text.contains("System"), "{text}");
+        }
+    }
+
+    let good = scratch.write("ok.deed", "module a\n\nfn main(sys: System) -> () {}\n");
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags);
+        args.push(good.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    }
+}
+
 #[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");

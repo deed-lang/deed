@@ -1628,6 +1628,10 @@ fn run_compiled_main(
         if !has_main {
             continue;
         }
+        if let Some(problem) = main_signature_problem(checked) {
+            eprintln!("error: {problem}");
+            return Ok(None);
+        }
 
         let lowered = match deed_mir::lower_alongside(
             &checked.module,
@@ -1944,6 +1948,47 @@ fn read_standard_input() -> io::Result<Vec<String>> {
         .collect())
 }
 
+/// Why `main` cannot be called as the entry point, if its signature is wrong.
+///
+/// The runner hands every parameter the one `System` capability, so a
+/// parameter declared `Int` received a capability. The interpreter then
+/// stopped inside a checked program with a "check has a hole" message, and
+/// the compiled backend passed the capability's handle as an integer into
+/// arithmetic. `main` may therefore take no parameters or one `System`;
+/// other parameter lists are refused before either engine runs.
+fn main_signature_problem(checked: &Checked) -> Option<String> {
+    let function = checked.module.items.iter().find_map(|item| match item {
+        Item::Function(function) if function.sig.name.name == "main" => Some(function),
+        _ => None,
+    })?;
+    let params = &function.sig.params;
+    if params.is_empty() {
+        return None;
+    }
+    if params.len() != 1 {
+        return Some(format!(
+            "`main` takes no parameters or one `System`, and this one takes {}",
+            params.len()
+        ));
+    }
+    let param = &params[0];
+    let is_system = match &param.ty {
+        Some(deed_ast::Type::Named { name, args, .. }) if args.is_empty() => checked
+            .resolutions
+            .resolution(name.span)
+            .is_some_and(|def| {
+                let data = checked.resolutions.def(def);
+                data.kind.describe() == "builtin" && data.name == "System"
+            }),
+        _ => false,
+    };
+    if is_system {
+        None
+    } else {
+        Some("`main`'s only parameter must be `System`, and this one is not".to_string())
+    }
+}
+
 /// Calls `main`, handing it the one `System` there is.
 ///
 /// Exactly one is required. Two entry points in one invocation is not a
@@ -1974,6 +2019,10 @@ fn run_main(
     // Only the files that were named. A library pulled in because an import
     // needed it is not an answer to "which program did you mean".
     for checked in &checks[..subject.min(checks.len())] {
+        if let Some(problem) = main_signature_problem(checked) {
+            eprintln!("error: {problem}");
+            return Ok(None);
+        }
         let input = if reads_input(checked) {
             read_standard_input()?
         } else {
@@ -3479,6 +3528,26 @@ mod compiled_tests {
             Some(deed_interp::Value::List(std::rc::Rc::new(vec![
                 deed_interp::Value::Int(7),
             ])))
+        );
+    }
+}
+
+#[cfg(test)]
+mod main_signature_tests {
+    use super::*;
+
+    #[test]
+    fn a_parameterized_system_is_not_a_system() {
+        let mut sources = SourceMap::new();
+        let checked = deed_driver::check_text(
+            &mut sources,
+            "test.deed",
+            "module a\n\nfn main(sys: System<Int>) -> Int { 0 }\n",
+        );
+        let problem = main_signature_problem(&checked).expect("this is not System");
+        assert!(
+            problem.contains("only parameter must be `System`"),
+            "{problem}"
         );
     }
 }
