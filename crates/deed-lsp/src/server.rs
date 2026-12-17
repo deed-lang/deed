@@ -3115,6 +3115,15 @@ fn error(id: &Json, code: i64, message: &str) -> Json {
 mod tests {
     use super::*;
 
+    #[test]
+    fn receivers_can_end_in_names_parens_brackets_or_try() {
+        for before in ["x.", "x_.", "make().", "xs[0].", "make()?."] {
+            assert!(receiver_of(before).is_some(), "`{before}` is a receiver");
+        }
+        assert!(receiver_of(".").is_none());
+        assert!(receiver_of("foo").is_none());
+    }
+
     const URI: &str = "file:///work/two.deed";
     /// A file that reaches for a module living inside the compiler.
     const IMPORTER: &str = "module two\n\nuse std/list.{map}\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| n + 1)\n}\n";
