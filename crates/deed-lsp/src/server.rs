@@ -2250,7 +2250,7 @@ fn receiver_of(before: &str) -> Option<u32> {
     // `1.` is not a receiver, it is a number somebody is still typing, and
     // there are no float literals to make it one.
     let last = dot.chars().next_back()?;
-    if !last.is_alphanumeric() && last != '_' && last != ')' && last != ']' {
+    if !last.is_alphanumeric() && last != '_' && last != ')' && last != ']' && last != '?' {
         return None;
     }
     Some(dot.len() as u32 - 1)

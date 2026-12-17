@@ -3706,6 +3706,21 @@ fn a_dot_offers_the_fields_of_what_is_to_the_left_of_it() {
 }
 
 #[test]
+fn a_dot_after_a_try_offers_the_fields_of_the_unwrapped_value() {
+    let source = "module a\n\nrecord P {\n    x: Int,\n    y: Int,\n}\n\nfn make() -> Result<P, String> {\n    ok(P { x: 1, y: 2 })\n}\n\nfn f() -> Int {\n    make()?.x\n}\n";
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        // Right after the dot, before the existing `x`.
+        completion(2, URI, 12, 12),
+    ]);
+    assert_eq!(
+        labels(sent.last().unwrap()),
+        vec!["x".to_string(), "y".to_string()]
+    );
+}
+
+#[test]
 fn a_dot_offers_nothing_for_something_with_no_fields() {
     let source = "module a\n\nfn f(n: Int) -> Int {\n    n.\n}\n";
     let sent = session(&[
