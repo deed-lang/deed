@@ -248,10 +248,17 @@ fn dechunk(mut body: &[u8], address: &str) -> Result<Vec<u8>, String> {
         // checks would leave one of them unreachable: a body exactly as long
         // as the chunk has no room for the newline either, so nothing could
         // tell the two refusals apart.
-        // A chunk header is untrusted input. Its size can be any hexadecimal
-        // number, including one whose `size + 2` wraps; arithmetic on it has
-        // to be checked or a malformed answer panics the reader instead of
-        // being refused.
+        // Every chunk is followed by CRLF. Skipping two bytes without looking
+        // at them accepts a malformed body and silently drops whatever sat
+        // between the chunk and the next length. The size itself is checked
+        // arithmetic first: it comes from an untrusted header and can be any
+        // hexadecimal number, including one whose `size + 2` wraps.
+        if !body
+            .get(size..)
+            .is_some_and(|rest| rest.starts_with(b"\r\n"))
+        {
+            return Err(malformed());
+        }
         let end = size.checked_add(2).ok_or_else(malformed)?;
         let rest = body.get(end..).ok_or_else(malformed)?;
         out.extend_from_slice(&body[..size]);
@@ -336,6 +343,15 @@ mod tests {
     fn a_truncated_chunked_body_is_an_error_rather_than_a_string_with_lengths_in_it() {
         let why = response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab")
             .expect_err("a truncated chunk should not decode");
+        assert!(why.contains("middle of a chunk"), "{why}");
+    }
+
+    #[test]
+    fn a_chunk_must_end_with_crlf_rather_than_any_two_bytes() {
+        let why = response(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcdXX2\r\nef\r\n0\r\n\r\n",
+        )
+        .expect_err("a chunk without its CRLF is malformed");
         assert!(why.contains("middle of a chunk"), "{why}");
     }
 
