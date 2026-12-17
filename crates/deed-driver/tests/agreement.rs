@@ -1119,6 +1119,93 @@ test \"a call across a file boundary\" {\n\
     );
 }
 
+#[test]
+fn handlers_with_the_same_name_in_two_modules_stay_distinct() {
+    let first = "module first\n\n\
+effect EA { fn val() -> Int }\n\n\
+handler H implements EA {\n\
+\x20   state n: Int\n\
+\x20   fn val() -> Int { n }\n\
+}\n\n\
+fn run_a() -> Int {\n\
+\x20   with H { n: 6 } { EA.val() }\n\
+}\n";
+    let second = "module second\n\n\
+effect EB { fn val() -> Int }\n\n\
+handler H implements EB {\n\
+\x20   state n: Int\n\
+\x20   fn val() -> Int { n }\n\
+}\n\n\
+fn run_b() -> Int {\n\
+\x20   with H { n: 9 } { EB.val() }\n\
+}\n";
+    let caller = "module a\n\n\
+use first.{run_a}\n\n\
+use second.{run_b}\n\n\
+fn answer() -> Int { run_a() + run_b() }\n\n\
+test \"same-named handlers stay apart\" {\n\
+\x20   assert run_a() == 6\n\
+\x20   assert run_b() == 9\n\
+\x20   assert answer() == 15\n\
+}\n";
+
+    let mut sources = SourceMap::new();
+    let ids = vec![
+        sources.add("a.deed".to_string(), caller.to_string()),
+        sources.add("first.deed".to_string(), first.to_string()),
+        sources.add("second.deed".to_string(), second.to_string()),
+    ];
+    let checks = check_all(&sources, &ids);
+    assert!(
+        !checks[0].has_errors(),
+        "the caller should check: {:?}",
+        checks[0].diagnostics
+    );
+
+    let mut interpreted = Interpreted::new();
+    for checked in &checks {
+        interpreted.add(
+            checked.file,
+            &checked.module,
+            &checked.resolutions,
+            checked.guards(),
+            checked.rows(),
+            checked.operators(),
+        );
+    }
+    let outcomes = run_tests(&interpreted, checks[0].file);
+    assert!(
+        outcomes[0].failure.is_none(),
+        "the interpreter should agree: {:?}",
+        outcomes[0].failure
+    );
+
+    let alongside = vec![
+        deed_mir::Alongside {
+            module: &checks[1].module,
+            resolutions: &checks[1].resolutions,
+            types: &checks[1].types,
+        },
+        deed_mir::Alongside {
+            module: &checks[2].module,
+            resolutions: &checks[2].resolutions,
+            types: &checks[2].types,
+        },
+    ];
+    let lowered = deed_mir::lower_alongside(
+        &checks[0].module,
+        &checks[0].resolutions,
+        &checks[0].types,
+        &alongside,
+    )
+    .expect("this lowers");
+    let module = compile(&lowered).expect("this compiles");
+    assert_eq!(
+        call(&module, "answer", &[]).expect("this runs"),
+        Some(Value::I64(15))
+    );
+}
+
 /// A record and a choice declared in one module and used in another.
 ///
 /// A type crosses a boundary the same way a function does, and what it comes
