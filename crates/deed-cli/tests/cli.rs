@@ -750,6 +750,59 @@ fn a_file_the_backend_refuses_says_so_rather_than_that_it_has_no_tests() {
     );
 }
 
+/// A handler's `finally` block has to run on every exit from the handled
+/// block, and the compiled backend has no cleanup frame for it. It used to
+/// drop the block silently and let a test that depends on cleanup fail as a
+/// mysterious assertion; now it refuses the handler by name.
+#[test]
+fn a_compiled_handler_finally_is_refused_rather_than_dropped() {
+    let scratch = Scratch::new("compiled-finally");
+    let file = scratch.write(
+        "finally.deed",
+        "module a\n\n\
+         effect Audit {\n    fn mark() -> ()\n    fn count() -> Int\n}\n\n\
+         handler Counter implements Audit {\n\
+         \x20   state n: Int\n\
+         \x20   fn mark() -> () { n = n + 1 }\n\
+         \x20   fn count() -> Int { n }\n}\n\n\
+         effect E { fn get() -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   state x: Int\n\
+         \x20   fn get() -> Int { x }\n\
+         \x20   finally { Audit.mark() }\n}\n\n\
+         fn answer() -> Int {\n\
+         \x20   with Counter { n: 0 } {\n\
+         \x20       with H { x: 5 } {\n\
+         \x20           let _v = E.get()\n\
+         \x20           ()\n\
+         \x20       }\n\
+         \x20       Audit.count()\n\
+         \x20   }\n\
+         }\n\n\
+         test \"the cleanup ran\" {\n    assert answer() == 1\n}\n",
+    );
+
+    let interpreted = run(&["test", file.to_str().unwrap()]);
+    assert_eq!(
+        code(&interpreted),
+        0,
+        "{}{}",
+        stdout(&interpreted),
+        stderr(&interpreted)
+    );
+
+    let compiled = run(&["test", "--compiled", file.to_str().unwrap()]);
+    let text = stdout(&compiled);
+    assert!(
+        text.contains("not compiled"),
+        "a refused finally block must be named:\n{text}"
+    );
+    assert!(
+        text.contains("finally"),
+        "the refusal should say what was not lowered:\n{text}"
+    );
+}
+
 #[test]
 fn obligations_are_reported_with_their_tier() {
     let output = run(&["check", RUNNABLE, "--obligations"]);

@@ -2897,6 +2897,14 @@ impl Lowering<'_> {
             .handlers
             .get(name)
             .ok_or_else(|| unlowered("a handler not declared here", span))?;
+        // A `finally` block has to run on every exit from the handled block,
+        // including a trap or an early return, and the compiled backend has
+        // no cleanup frame for that. Dropping it silently made a program that
+        // depends on cleanup answer the wrong thing; refuse the handler by
+        // name instead, as every other unlowered shape is refused.
+        if let Some(finally) = &handler.finally {
+            return Err(unlowered("a handler with a `finally` block", finally.span));
+        }
         let effect = *self
             .effects
             .get(handler.effect.name.as_str())
