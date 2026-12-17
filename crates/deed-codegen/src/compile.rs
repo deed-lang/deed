@@ -323,6 +323,7 @@ fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
             }
         }
         Expr::Field { value, .. } | Expr::Discriminant { value, .. } => walk_expr(value, visit),
+        Expr::Hashed { value, .. } => walk_expr(value, visit),
         Expr::If {
             condition,
             then,
@@ -1282,9 +1283,9 @@ impl<'a> Builder<'a> {
     fn store_word(&mut self, address: u32, offset: u32, value: &Expr) -> Result<(), Unsupported> {
         let ty = self.ty_of(value)?;
         let Some(width) = val_type(&ty) else {
-            // Nothing to store, and nothing to evaluate it onto the stack
-            // for either, so this leaves a hole a reader of the memory would
-            // never look at.
+            // Nothing to store, but the expression still runs: a Unit value
+            // can call functions, perform effects or fail a contract.
+            self.expr(value)?;
             return Ok(());
         };
 
@@ -1703,10 +1704,18 @@ impl<'a> Builder<'a> {
                     self.instructions.push(Ins::Call(at));
                 } else if ty.is_boxed() {
                     return Err(self.fail("hashing a value that lives in memory"));
+                } else if **ty == Ty::Unit {
+                    // The interpreter absorbs `()` as the zero word, so the
+                    // basis is folded once. `()` leaves nothing on the stack,
+                    // so the word has to be pushed here.
+                    self.instructions.extend([
+                        Ins::I64Const(0),
+                        Ins::I64Xor,
+                        Ins::I64Const(deed_rt::hashing::PRIME as i64),
+                        Ins::I64Mul,
+                    ]);
                 } else {
-                    // A word, folded where it stands. A type with no
-                    // representation put nothing on the stack, so the basis is
-                    // already the answer.
+                    // A word, folded where it stands.
                     if val_type(ty).is_some() {
                         self.instructions.extend([
                             Ins::I64Xor,

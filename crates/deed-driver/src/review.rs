@@ -236,7 +236,10 @@ pub fn review_sources(before: &[&str], after: &[&str], policy: Option<ReviewPoli
         return text;
     }
 
-    let receipt = ReviewReceipt::between(&before.checks, &after.checks);
+    let receipt = ReviewReceipt::between(
+        &before.checks[..before.subjects],
+        &after.checks[..after.subjects],
+    );
     let mut text = match policy {
         Some(policy) => receipt.to_json_with_policy(&receipt.evaluate(policy)),
         None => receipt.to_json(),
