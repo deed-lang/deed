@@ -462,6 +462,60 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
         );
     }
 
+    // An option a mode never reads is a request the reader believes was
+    // answered. Refuse each one where it has no effect rather than accepting
+    // it silently.
+    let command = match mode {
+        Mode::Check => "check",
+        Mode::Test => "test",
+        Mode::Run => "run",
+        Mode::Fmt => "fmt",
+        Mode::Fix => "fix",
+        Mode::Build => "build",
+        Mode::Doc => "doc",
+    };
+    if component && mode != Mode::Build {
+        return Err(format!(
+            "`--component` is only valid with `deed build`, not `deed {command}`"
+        ));
+    }
+    if reuse && mode != Mode::Build {
+        return Err(format!(
+            "`--reuse` is only valid with `deed build`, not `deed {command}`"
+        ));
+    }
+    if check_only && !matches!(mode, Mode::Fmt | Mode::Fix) {
+        return Err(format!(
+            "`--check` is only valid with `deed fmt` or `deed fix`, not `deed {command}`"
+        ));
+    }
+    if runtime_profile && mode != Mode::Run {
+        return Err("`--profile-runtime` is only for `deed run`".to_string());
+    }
+    if dir.is_some() && mode != Mode::Run {
+        return Err(format!(
+            "`--dir` is only valid with `deed run`, not `deed {command}`"
+        ));
+    }
+    if matches!(mode, Mode::Fmt | Mode::Fix | Mode::Doc) {
+        if obligations || timings {
+            return Err(format!(
+                "`--obligations` and `--timings` are not read by `deed {command}`"
+            ));
+        }
+        if format == Format::Json {
+            return Err(format!(
+                "`deed {command}` writes no JSON report; `--format json` is for the\
+                 checking commands"
+            ));
+        }
+        if lock.is_some() || locked.is_some() {
+            return Err(format!(
+                "`--lock` and `--locked` are not read by `deed {command}`"
+            ));
+        }
+    }
+
     Ok(Command::Check(CheckArgs {
         mode,
         paths,
@@ -783,6 +837,40 @@ mod tests {
         // Otherwise a typo silently becomes a file that does not exist, and the
         // error talks about the wrong thing.
         assert!(parse(args(&["check", "--oblgations", "a.deed"])).is_err());
+    }
+
+    /// Options that a mode never reads used to be accepted silently, so a
+    /// reader could believe `deed check --component` wrote a component or
+    /// `deed test --dir` ran in another directory.
+    #[test]
+    fn an_option_a_mode_never_reads_is_refused() {
+        for spelling in [
+            vec!["check", "a.deed", "--component"],
+            vec!["test", "a.deed", "--reuse"],
+            vec!["run", "a.deed", "--check"],
+            vec!["check", "a.deed", "--profile-runtime"],
+            vec!["test", "a.deed", "--dir", "elsewhere"],
+            vec!["fmt", "a.deed", "--obligations"],
+            vec!["fix", "a.deed", "--timings"],
+            vec!["doc", "a.deed", "--format=json"],
+            vec!["fmt", "a.deed", "--lock", "deed.lock"],
+        ] {
+            let error = parse(args(&spelling))
+                .err()
+                .unwrap_or_else(|| panic!("should have refused {spelling:?}"));
+            assert!(
+                error.contains("only valid")
+                    || error.contains("only for")
+                    || error.contains("not read")
+                    || error.contains("no JSON"),
+                "{error}"
+            );
+        }
+        // The combinations that mean something still parse.
+        assert!(parse(args(&["build", "a.deed", "--component"])).is_ok());
+        assert!(parse(args(&["build", "a.deed", "--reuse"])).is_ok());
+        assert!(parse(args(&["fmt", "a.deed", "--check"])).is_ok());
+        assert!(parse(args(&["run", "a.deed", "--dir", "elsewhere"])).is_ok());
     }
 
     #[test]
