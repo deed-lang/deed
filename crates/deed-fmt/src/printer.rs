@@ -504,9 +504,13 @@ impl Printer<'_> {
     /// 1. everything on one line
     /// 2. the return type on its own line
     /// 3. one parameter per line as well
+    fn indent_width(&self) -> usize {
+        INDENT.repeat(self.indent).chars().count()
+    }
+
     fn signature(&mut self, sig: &FnSig, contract: &Contract) {
         let one_line = self.signature_line(sig);
-        let width = self.indent * INDENT.len() + one_line.len();
+        let width = self.indent_width() + one_line.chars().count();
 
         if width <= WIDTH {
             self.line_start();
@@ -519,7 +523,7 @@ impl Printer<'_> {
                 type_params(&sig.generics, &sig.rows),
                 params.join(", ")
             );
-            let head_width = self.indent * INDENT.len() + head.len();
+            let head_width = self.indent_width() + head.chars().count();
 
             if head_width <= WIDTH {
                 self.line_start();
@@ -649,7 +653,7 @@ impl Printer<'_> {
                 // than being wrapped in a broken call, so `err(Thing { .. })`
                 // does not turn into three levels of punctuation.
                 if args.len() == 1 {
-                    let arg = self.with_prefix(callee.len() + 1, &args[0]);
+                    let arg = self.with_prefix(callee.chars().count() + 1, &args[0]);
                     return format!("{callee}({arg})");
                 }
                 let rendered: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
@@ -913,12 +917,12 @@ impl Printer<'_> {
                 if let Some(ty) = ty {
                     let _ = write!(text, ": {}", self.ty(ty));
                 }
-                let prefix = text.len() + 3;
+                let prefix = text.chars().count() + 3;
                 let _ = write!(text, " = {}", self.with_prefix(prefix, init));
                 text
             }
             Stmt::Assign { target, value, .. } => {
-                let prefix = target.name.len() + 3;
+                let prefix = target.name.chars().count() + 3;
                 format!("{} = {}", target.name, self.with_prefix(prefix, value))
             }
             Stmt::Return { value, .. } => match value {
@@ -978,7 +982,7 @@ impl Printer<'_> {
         if text.contains('\n') {
             return false;
         }
-        self.indent * INDENT.len() + self.pending + text.len() <= WIDTH
+        self.indent * INDENT.len() + self.pending + text.chars().count() <= WIDTH
     }
 
     /// Renders `expr` knowing that `prefix` is already on the line.
