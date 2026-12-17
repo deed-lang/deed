@@ -348,6 +348,9 @@ impl Parser {
                 None => return Err(self.error("unterminated string")),
                 Some('"') => return Ok(out),
                 Some('\\') => out.push(self.escape()?),
+                Some(c) if (c as u32) < 0x20 => {
+                    return Err(self.error("unescaped control character in a string"));
+                }
                 Some(c) => out.push(c),
             }
         }
@@ -488,5 +491,26 @@ mod tests {
         for text in ["-", "01", "-01", "1.", "1.e2", ".5", "1e", "1e+", "1e999"] {
             assert!(parse(text).is_err(), "should refuse `{text}`");
         }
+    }
+}
+
+#[cfg(test)]
+mod control_character_tests {
+    use super::parse;
+
+    #[test]
+    fn raw_control_characters_are_refused_inside_strings() {
+        for text in ["\"a\nb\"", "\"a\tb\"", "\"a\rb\"", "{\"a\u{0000}b\": 1}"] {
+            assert!(
+                parse(text).is_err(),
+                "should refuse raw control character: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_control_characters_are_still_accepted() {
+        let value = parse("\"a\\nb\\tc\"").unwrap();
+        assert_eq!(value.as_str(), Some("a\nb\tc"));
     }
 }
