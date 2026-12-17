@@ -323,6 +323,7 @@ fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
             }
         }
         Expr::Field { value, .. } | Expr::Discriminant { value, .. } => walk_expr(value, visit),
+        Expr::Hashed { value, .. } => walk_expr(value, visit),
         Expr::If {
             condition,
             then,
