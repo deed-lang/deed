@@ -1174,6 +1174,51 @@ fn each_test_starts_from_a_clean_slate() {
     assert!(outcomes.iter().all(TestOutcome::passed));
 }
 
+/// `old(...)` and `unchanged(...)` describe entry state, so a `where` clause
+/// may read them too. Entry state used to be captured only before the body,
+/// after preconditions had run, so `old` failed as outside a contract and
+/// `unchanged` compared against nothing.
+#[test]
+fn a_where_clause_can_read_old_and_unchanged() {
+    let (sources, outcomes) = run("module a\n\n\
+         fn same(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   old(n) == n,\n\
+         {\n\
+         \x20   n\n\
+         }\n\n\
+         effect E { fn op() -> () }\n\n\
+         handler H implements E {\n\
+         \x20   state n: Int\n\
+         \x20   fn op() -> () {}\n\
+         }\n\n\
+         fn untouched() -> Int\n\
+         \x20 where\n\
+         \x20   unchanged(E),\n\
+         {\n\
+         \x20   7\n\
+         }\n\n\
+         fn outer() -> Int {\n\
+         \x20   with H { n: 0 } {\n\
+         \x20       untouched()\n\
+         \x20   }\n\
+         }\n\n\
+         test \"where reads entry state\" {\n\
+         \x20   assert same(3) == 3\n\
+         \x20   assert outer() == 7\n\
+         }\n");
+    assert_eq!(outcomes.len(), 1);
+    let failure = outcomes[0]
+        .failure
+        .as_ref()
+        .map(|failure| render_human(&sources, failure));
+    assert!(
+        failure.is_none(),
+        "the clauses should hold:\n{}",
+        failure.unwrap_or_default()
+    );
+}
+
 /// A `return` in a closure body returns from the closure. It used to unwind
 /// through the caller's frame and return the closure's value from the
 /// enclosing function instead.
