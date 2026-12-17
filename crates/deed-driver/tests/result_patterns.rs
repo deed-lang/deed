@@ -330,6 +330,41 @@ fn a_handler_must_implement_an_effect() {
     );
 }
 
+/// A handler operation may omit types because the effect already wrote them.
+/// When it writes a type anyway it has to match the effect rather than being
+/// silently ignored.
+#[test]
+fn handler_operation_annotations_must_match_the_effect() {
+    for source in [
+        "module a\n\n\
+         effect E { fn op(x: Int) -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   fn op(x: String) -> Int { 0 }\n\
+         }\n",
+        "module a\n\n\
+         effect E { fn op(x: Int) -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   fn op(x: Int) -> String { x }\n\
+         }\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+            "{text}"
+        );
+        assert!(text.contains("expected `Int`, found `String`"), "{text}");
+    }
+
+    check_ok(
+        "module a\n\n\
+         effect E { fn op(x: Int) -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   fn op(x: Int) -> Int { x + 1 }\n\
+         }\n",
+    );
+}
+
 /// Contract clauses are checked as part of their function, so `?` there has
 /// to propagate through that function's return type. The return type used to
 /// be pushed only after the clauses, so `?` in a `where` or `ensures` clause

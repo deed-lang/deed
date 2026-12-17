@@ -432,6 +432,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-parser/tests/messages.rs"),
     },
     Page {
+        code: "DEED2029",
+        name: "DUPLICATE_FINALLY",
+        text: "A handler that writes a second `finally` block.\n\nA handler has at most one cleanup block. The parser stored the latest\nblock seen in a single `Option`, so a second one silently replaced the\nfirst: the cleanup the author wrote was accepted, checked nowhere, and\nnever ran. Both blocks are still parsed so the reader sees whether either\nhad its own syntax mistakes; the first is kept for the tree.",
+        example: Some("module a\n\neffect E { fn op() -> () }\n\nhandler H implements E {\n    fn op() -> () {}\n    finally { }\n    finally { }\n}\n"),
+        example_source: Some("crates/deed-parser/tests/parsing.rs"),
+    },
+    Page {
         code: "DEED2028",
         name: "TOO_DEEPLY_NESTED",
         text: "Syntax nested past the parser's depth limit.\n\nThe parser and every pass after it walk the tree recursively, so a file\nwith thousands of nested parentheses, a very long chain of binary\noperators, or deeply nested generic arguments used to overflow the host\nstack and kill `deed check` rather than producing a diagnostic. The parser\nstops at a fixed depth and reports this instead.",
