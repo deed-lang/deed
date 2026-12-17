@@ -235,6 +235,15 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
 
+/// A handler's `implements` clause names something that is not an effect.
+///
+/// A handler with no operations used to pass silently even when `implements`
+/// named a record, a type, a choice or a function, because the only place the
+/// name was inspected was while checking an operation. Installing the handler
+/// then failed at run time. The clause is a claim about an effect and is
+/// checked where the handler is declared, for local and imported names alike.
+pub const IMPLEMENTS_NOT_EFFECT: &str = "DEED4040";
+
 /// A `return` written where there is no function to return from.
 ///
 /// A test block and a handler's `finally` block are bodies without a return
