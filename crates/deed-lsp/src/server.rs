@@ -2302,7 +2302,7 @@ fn receiver_of(before: &str) -> Option<u32> {
     // `1.` is not a receiver, it is a number somebody is still typing, and
     // there are no float literals to make it one.
     let last = dot.chars().next_back()?;
-    if !last.is_alphanumeric() && last != '_' && last != ')' && last != ']' {
+    if !last.is_alphanumeric() && last != '_' && last != ')' && last != ']' && last != '?' {
         return None;
     }
     Some(dot.len() as u32 - 1)
@@ -3207,6 +3207,15 @@ fn error(id: &Json, code: i64, message: &str) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receivers_can_end_in_names_parens_brackets_or_try() {
+        for before in ["x.", "x_.", "make().", "xs[0].", "make()?."] {
+            assert!(receiver_of(before).is_some(), "`{before}` is a receiver");
+        }
+        assert!(receiver_of(".").is_none());
+        assert!(receiver_of("foo").is_none());
+    }
 
     #[test]
     fn effect_identity_rejects_imported_non_effects() {
