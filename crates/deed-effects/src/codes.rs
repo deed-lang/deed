@@ -99,3 +99,12 @@ pub const MISPLACED_ROW_VARIABLE: &str = "DEED5008";
 /// what a handler is installed for, and because asking for the operation would
 /// mean asking for a row entry that DEED5002 then rejects as unused.
 pub const CONTRACT_EFFECT_NOT_DECLARED: &str = "DEED5009";
+
+/// A refinement predicate performs an effect.
+///
+/// A refinement predicate runs wherever a value of the refined type is
+/// checked, but a type alias has no effect row for a caller to read and the
+/// caller's row cannot mention something the type never declares. An effect
+/// there used to pass the effect checker and then fail at run time with no
+/// handler installed, or require one the signature never mentioned.
+pub const REFINEMENT_EFFECT: &str = "DEED5010";
