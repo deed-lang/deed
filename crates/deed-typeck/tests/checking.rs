@@ -923,6 +923,32 @@ fn a_handler_literal_from_another_module_is_checked_too() {
 }
 
 #[test]
+fn an_imported_handler_installed_by_name_alone_still_owes_its_state() {
+    let (sources, checked) = check_source_in(
+        "module a\n\n\
+         use other.{Counter, InMemory}\n\n\
+         test \"installing it\" {\n\
+         \x20 with InMemory {\n\
+         \x20   assert Counter.value() == 0\n\
+         \x20 }\n\
+         }\n",
+        &universe_of(&["module other\n\n\
+             effect Counter {\n    fn value() -> Int\n}\n\n\
+             handler InMemory implements Counter {\n\
+             \x20 state count: Int\n\n\
+             \x20 fn value() -> Int { count }\n\
+             }\n"]),
+    );
+    assert_eq!(
+        codes_of(&checked.diagnostics),
+        vec![codes::MISSING_FIELDS],
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+    assert!(rendered(&sources, &checked.diagnostics).contains("count"));
+}
+
+#[test]
 fn a_call_to_an_imported_effect_operation_is_checked() {
     // This one had no type at all, so the arguments, the arity and the result
     // were all unchecked the moment the effect came from another file.
