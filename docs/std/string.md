@@ -320,6 +320,7 @@ pure
 ```deed
 assert pad_left("ab", 5) == "   ab"
 assert pad_left("abcdef", 3) == "abcdef"
+assert pad_left("ab", Int.min) == "ab"
 ```
 
 ## `pad_right`
@@ -357,6 +358,7 @@ pure
 ```deed
 assert pad_right("ab", 5) == "ab   "
 assert pad_right("abcdef", 3) == "abcdef"
+assert pad_right("ab", Int.min) == "ab"
 ```
 
 ## `trim_start`
