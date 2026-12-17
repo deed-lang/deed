@@ -2742,4 +2742,18 @@ fn a_bare_return_does_not_swallow_the_next_line() {
         function.body.stmts[0],
         Stmt::Return { value: Some(_), .. }
     ));
+
+    for source in [
+        "module a\n\nfn f() -> () { return }\n",
+        "module a\n\nfn f() -> () {\n    return;\n}\n",
+    ] {
+        let parsed = parse_ok(source);
+        let Item::Function(function) = &parsed.module.items[0] else {
+            panic!("expected a function");
+        };
+        assert!(matches!(
+            function.body.stmts[0],
+            Stmt::Return { value: None, .. }
+        ));
+    }
 }
