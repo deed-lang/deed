@@ -120,7 +120,7 @@ fn parse(text: &str) -> Result<Vec<Entry>, String> {
         let (hex_part, rest) = rest
             .split_once("  ")
             .ok_or_else(|| format!("line {}: expected two spaces after hash", i + 2))?;
-        if hex_part.len() != 64 {
+        if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("line {}: hash is not 64 hex digits", i + 2));
         }
         let mut digest = [0u8; 32];
@@ -337,6 +337,16 @@ mod tests {
                 0x89, 0xab, 0xcd, 0xef,
             ]
         );
+    }
+
+    /// `u8::from_str_radix` accepts a leading `+`, so checking only pairs of
+    /// length two let `+a` stand for the byte `0a`. Every character of the
+    /// digest has to be hexadecimal before the pairs are parsed.
+    #[test]
+    fn a_signed_pair_in_a_hash_is_not_hexadecimal() {
+        let text = format!("{HEADER}\nsha256:+a{}  x.deed\n", "0".repeat(62));
+        let err = parse(&text).unwrap_err();
+        assert!(err.contains("64 hex digits"), "{err}");
     }
 
     #[test]
