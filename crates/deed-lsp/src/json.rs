@@ -206,6 +206,12 @@ impl Parser {
         ch
     }
 
+    fn skip_digits(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.bump();
+        }
+    }
+
     fn skip_space(&mut self) {
         while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
             self.pos += 1;
@@ -307,11 +313,7 @@ impl Parser {
                     return Err(self.error("leading zeros are not allowed"));
                 }
             }
-            Some(c) if c.is_ascii_digit() => {
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            }
+            Some(c) if c.is_ascii_digit() => self.skip_digits(),
             _ => return Err(self.error("not a number")),
         }
         if self.peek() == Some('.') {
@@ -319,9 +321,7 @@ impl Parser {
             if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 return Err(self.error("expected a digit after the decimal point"));
             }
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.pos += 1;
-            }
+            self.skip_digits();
         }
         if matches!(self.peek(), Some('e' | 'E')) {
             self.pos += 1;
@@ -331,9 +331,7 @@ impl Parser {
             if !matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 return Err(self.error("expected a digit in the exponent"));
             }
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.pos += 1;
-            }
+            self.skip_digits();
         }
         let text: String = self.chars[start..self.pos].iter().collect();
         match text.parse::<f64>() {
