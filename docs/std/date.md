@@ -303,6 +303,9 @@ pure
 assert text(Date { year: 2024, month: 2, day: 9 }) < text(Date { year: 2024, month: 2, day: 10 })
 assert text(Date { year: 2024, month: 9, day: 1 }) < text(Date { year: 2024, month: 10, day: 1 })
 assert text(Date { year: 1999, month: 12, day: 31 }) < text(Date { year: 2000, month: 1, day: 1 })
+assert text(Date { year: 7, month: 2, day: 3 }) == "0007-02-03"
+assert text(Date { year: 999, month: 12, day: 31 }) == "0999-12-31"
+assert text(Date { year: 7, month: 2, day: 3 }) < text(Date { year: 10, month: 1, day: 1 })
 ```
 
 ## `text_of`
