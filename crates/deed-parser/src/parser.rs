@@ -1681,6 +1681,22 @@ impl<'a> Parser<'a> {
             any = true;
             self.bump();
 
+            if self.at_contract_end() {
+                self.emit(
+                    Diagnostic::error(
+                        codes::UNEXPECTED_TOKEN,
+                        self.file,
+                        kw_span,
+                        format!(
+                            "`{}` needs at least one clause before the body",
+                            kw.as_str()
+                        ),
+                    )
+                    .with_primary_label("nothing follows this contract keyword")
+                    .with_note("a contract keyword introduces its obligations, not an empty list"),
+                );
+            }
+
             match kw {
                 Keyword::Where => {
                     let mut items = self.parse_contract_list(|p| p.parse_requires());
