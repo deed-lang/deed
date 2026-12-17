@@ -1307,7 +1307,24 @@ impl<'a> Parser<'a> {
                     });
                 }
             } else if self.eat_named("finally") {
-                finally = Some(self.parse_block());
+                let block = self.parse_block();
+                if finally.is_some() {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::DUPLICATE_FINALLY,
+                            self.file,
+                            block.span,
+                            "a handler has one `finally` block, and this is a second one",
+                        )
+                        .with_primary_label("second `finally` block")
+                        .with_note(
+                            "two cleanup blocks cannot both be the block that runs when the \
+                             handler leaves; combine what they do into one",
+                        ),
+                    );
+                } else {
+                    finally = Some(block);
+                }
             } else if self.at_kw(Keyword::Fn) {
                 if let Some(function) = self.parse_fn(TypesRequired::No) {
                     operations.push(function);

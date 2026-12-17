@@ -2765,6 +2765,31 @@ fn only_an_outcome_with_an_arrow_after_it_is_this_mistake() {
     );
 }
 
+/// A handler may have one `finally` block. A second one used to overwrite the
+/// first in the parser's single slot, so the cleanup the author wrote was
+/// accepted and silently never ran.
+#[test]
+fn a_second_finally_block_is_refused_and_the_first_survives() {
+    let (sources, parsed) = parse_source(
+        "module a\n\n\
+         effect E { fn op() -> () }\n\n\
+         handler H implements E {\n\
+         \x20   fn op() -> () {}\n\
+         \x20   finally { }\n\
+         \x20   finally { }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&parsed.diagnostics).contains(&codes::DUPLICATE_FINALLY),
+        "{}",
+        render_human(&sources, &parsed.diagnostics[0])
+    );
+    let Item::Handler(handler) = &parsed.module.items[1] else {
+        panic!("expected the handler");
+    };
+    assert!(handler.finally.is_some(), "the first cleanup block is kept");
+}
+
 /// A line break ends an expression, so `return` with no value on its line
 /// must not consume the first expression of the next statement. Before this,
 /// `return` followed by `let` was a syntax error and `return` followed by `5`
