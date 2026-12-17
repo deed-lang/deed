@@ -138,6 +138,34 @@ fn parse(text: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
+/// Verifies that the lock file enumerates exactly the inputs of this build.
+///
+/// [`verify`] checks the contents of every entry the lock file lists, but a
+/// build can also have inputs the lock file never knew about: another file on
+/// the command line, or an import added since the lock was written. Comparing
+/// the two sets catches both directions. Paths are compared as the compiler
+/// displays them, which is also how they are written into the lock.
+pub fn verify_inputs(entries: &[Entry], current: &[Entry]) -> Result<(), String> {
+    for entry in current {
+        if !entries.iter().any(|locked| locked.path == entry.path) {
+            return Err(format!(
+                "{}: is an input of this build but is not listed in the lock file \
+                 (run without --locked to update)",
+                entry.path
+            ));
+        }
+    }
+    for entry in entries {
+        if !current.iter().any(|actual| actual.path == entry.path) {
+            return Err(format!(
+                "{}: is listed in the lock file but is not an input of this build",
+                entry.path
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Verifies that every entry in the lock file matches its current content.
 ///
 /// Returns `Ok(())` if all entries match, `Err(message)` if any differ or are

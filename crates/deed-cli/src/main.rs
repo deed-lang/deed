@@ -507,6 +507,11 @@ fn run_check(args: CheckArgs) -> ExitCode {
                     eprintln!("error: {e}");
                     return ExitCode::FAILURE;
                 }
+                let current = build_lock_entries(&resolved.files, &resolved.shipped);
+                if let Err(e) = lock::verify_inputs(&entries, &current) {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }
