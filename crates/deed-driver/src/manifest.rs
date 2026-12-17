@@ -119,7 +119,9 @@ pub fn parse_manifest(file: FileId, text: &str) -> Manifest {
             continue;
         }
 
-        if let Some(rest) = trimmed.strip_prefix("component") {
+        if let Some(rest) = trimmed.strip_prefix("component")
+            && rest.chars().next().is_none_or(char::is_whitespace)
+        {
             // The directive is valid. Check that a path follows.
             let path_str = rest.trim();
             if path_str.is_empty() {
@@ -365,6 +367,26 @@ mod tests {
         let text = "# first root\ncomponent ../a\n\n# second root\ncomponent ../b\n";
         let m = parse_text(text);
         assert_eq!(m.components.len(), 2);
+        assert!(m.diagnostics.is_empty());
+    }
+
+    /// A word that starts with `component` is not the `component` directive.
+    /// It used to be accepted with the rest of the word taken as the path, so
+    /// a typo quietly added a root named after the characters after it.
+    #[test]
+    fn a_word_starting_with_component_is_not_the_directive() {
+        let m = parse_text("component ../ok\ncomponentfoo\n");
+        assert_eq!(m.components.len(), 1);
+        assert_eq!(m.components[0].path, PathBuf::from("../ok"));
+        assert_eq!(m.diagnostics.len(), 1);
+        assert_eq!(m.diagnostics[0].code, codes::UNKNOWN_DIRECTIVE);
+    }
+
+    #[test]
+    fn a_tab_separates_component_from_its_path() {
+        let m = parse_text("component\t../other\n");
+        assert_eq!(m.components.len(), 1);
+        assert_eq!(m.components[0].path, PathBuf::from("../other"));
         assert!(m.diagnostics.is_empty());
     }
 

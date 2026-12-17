@@ -256,7 +256,8 @@ impl<'a> Checker<'a> {
                     if let (Some(handler_def), Some(effect_def)) = (
                         self.resolutions.resolution(handler.name.span),
                         self.resolutions.resolution(handler.effect.span),
-                    ) && self.kind_of(effect_def) == DefKind::Effect
+                    ) && (self.kind_of(effect_def) == DefKind::Effect
+                        || self.is_imported_effect(effect_def))
                     {
                         self.handler_effects.insert(handler_def, effect_def);
                     }
@@ -535,11 +536,23 @@ impl<'a> Checker<'a> {
                 }
                 self.calls_in_block(body, found);
             }
+            // A function name used as a value can be called through that
+            // value, including when the function handed itself over. Ignoring
+            // the mention made such a definition look non-recursive, so a
+            // value-carrying cycle could omit `Diverge` and recurse at run
+            // time. Treating the mention as a possible edge is conservative
+            // in the right direction: it never hides a cycle.
+            Expr::Ident(ident) => {
+                if let Some(def) = self.resolutions.resolution(ident.span)
+                    && self.kind_of(def) == DefKind::Function
+                {
+                    found.push(def);
+                }
+            }
             Expr::Int { .. }
             | Expr::Str { .. }
             | Expr::Bool { .. }
             | Expr::Unit(_)
-            | Expr::Ident(_)
             | Expr::Old { .. }
             | Expr::Unchanged { .. }
             | Expr::Error(_) => {}
@@ -728,6 +741,34 @@ impl<'a> Checker<'a> {
                             .with_primary_label("unhandled effect")
                             .with_note(
                                 "wrap the calls in a `with` block naming a handler for the effect",
+                            ),
+                        );
+                    }
+                }
+                Item::TypeAlias(alias) => {
+                    // A predicate runs wherever a value of the refined type is
+                    // checked, inside callers whose signatures have no row for
+                    // it. It is therefore required to be pure, and an effect
+                    // there used to pass this pass and then fail at run time
+                    // with no handler.
+                    let Some(predicate) = &alias.refinement else {
+                        continue;
+                    };
+                    let performed = self.infer_expr(predicate);
+                    for item in performed.iter() {
+                        let described = self.describe(item);
+                        self.emit(
+                            Diagnostic::error(
+                                codes::REFINEMENT_EFFECT,
+                                self.file,
+                                predicate.span(),
+                                format!("a refinement predicate performs {described}"),
+                            )
+                            .with_primary_label("effects cannot be checked here")
+                            .with_note(
+                                "a refinement predicate runs wherever the refined type is \
+                                 checked, and a type alias has no effect row for a caller to \
+                                 read; keep refinement predicates pure",
                             ),
                         );
                     }
@@ -1360,13 +1401,15 @@ impl<'a> Checker<'a> {
             // row, a local bound to a closure, or anything else the type
             // checker gave a function type. Calling it performs what it said it
             // would.
-            DefKind::Param | DefKind::Local => match self.closure_rows.get(&def).cloned() {
-                Some(row) => Some(row),
-                None => {
-                    let row = self.row_from_type(callee.span());
-                    (!row.is_empty()).then_some(row)
+            DefKind::Param | DefKind::Local | DefKind::State => {
+                match self.closure_rows.get(&def).cloned() {
+                    Some(row) => Some(row),
+                    None => {
+                        let row = self.row_from_type(callee.span());
+                        (!row.is_empty()).then_some(row)
+                    }
                 }
-            },
+            }
             _ => None,
         }
     }
