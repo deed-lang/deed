@@ -1429,6 +1429,10 @@ fn compiled_diagnostic(file: FileId, trap: &deed_codegen::Trap) -> Option<Diagno
         deed_mir::codes::PRECONDITION_FAILED => {
             (deed_mir::codes::PRECONDITION_FAILED, "precondition not met")
         }
+        deed_mir::codes::POSTCONDITION_FAILED => (
+            deed_mir::codes::POSTCONDITION_FAILED,
+            "postcondition not met",
+        ),
         deed_mir::codes::NOT_RUNNABLE => (deed_mir::codes::NOT_RUNNABLE, "not runnable"),
         _ => return None,
     };
@@ -3588,6 +3592,10 @@ mod compiled_tests {
         for (code, label) in [
             (deed_mir::codes::ASSERTION_FAILED, "evaluated to false"),
             (deed_mir::codes::PRECONDITION_FAILED, "precondition not met"),
+            (
+                deed_mir::codes::POSTCONDITION_FAILED,
+                "postcondition not met",
+            ),
             (deed_mir::codes::NOT_RUNNABLE, "not runnable"),
         ] {
             let trap = deed_codegen::Trap::Failed {

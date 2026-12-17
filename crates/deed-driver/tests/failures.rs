@@ -57,6 +57,161 @@ fn a_broken_precondition_says_which_clause_and_whose_fault_it_is() {
     );
 }
 
+/// An `ensures` clause the checker could not settle, broken by the return
+/// value. The compiled backend now emits the same check the interpreter runs.
+const POSTCONDITION: &str = "module a\n\n\
+fn positive(n: Int) -> Int\n\
+  ensures\n\
+    ok => result > 0,\n\
+{\n\
+    n\n\
+}\n\n\
+fn answer(n: Int) -> Int { positive(n) }\n";
+
+#[test]
+fn a_broken_postcondition_says_which_clause_and_whose_fault_it_is() {
+    let trap = stopped(POSTCONDITION, "answer", &[Value::I64(0)]);
+    let Trap::Failed { code, message, .. } = trap else {
+        panic!("a broken postcondition should say what it was, not {trap}");
+    };
+    assert_eq!(code, deed_interp::codes::POSTCONDITION_FAILED);
+    assert_eq!(message, "`positive` did not keep this promise");
+}
+
+#[test]
+fn a_holding_postcondition_does_not_stop_the_program() {
+    let one = checked(POSTCONDITION);
+    let program = deed_mir::lower(&one.module, &one.resolutions, &one.types).expect("this lowers");
+    let module = compile(&program).expect("this compiles");
+    assert_eq!(
+        call(&module, "answer", &[Value::I64(5)]).expect("five is positive"),
+        Some(Value::I64(5))
+    );
+}
+
+/// An early `return` runs the postcondition too, not just the fall-through
+/// tail at the end of the body.
+#[test]
+fn a_postcondition_checks_an_early_return() {
+    let source = "module a\n\n\
+fn absolute(n: Int) -> Int\n\
+  ensures\n\
+    ok => result >= 0,\n\
+{\n\
+    if n >= 0 {\n\
+        return n\n\
+    }\n\
+    0 - n\n\
+}\n\n\
+fn answer(n: Int) -> Int { absolute(n) }\n";
+    let one = checked(source);
+    let program = deed_mir::lower(&one.module, &one.resolutions, &one.types).expect("this lowers");
+    let module = compile(&program).expect("this compiles");
+    assert_eq!(
+        call(&module, "answer", &[Value::I64(7)]).expect("seven is not negative"),
+        Some(Value::I64(7))
+    );
+    assert_eq!(
+        call(&module, "answer", &[Value::I64(-7)]).expect("minus seven becomes seven"),
+        Some(Value::I64(7))
+    );
+}
+
+/// Outcome-keyed checks run only for the outcome that came back. An `err`
+/// clause reads the error payload and must not touch an `ok` value (or the
+/// other way round).
+#[test]
+fn an_outcome_keyed_postcondition_checks_only_its_outcome() {
+    let source = "module a\n\n\
+fn honest(n: Int) -> Result<Int, String>\n\
+  ensures\n\
+    ok => result > 0,\n\
+    err => length(result) == 3,\n\
+{\n\
+    if n == 1 {\n\
+        ok(1)\n\
+    } else if n == 2 {\n\
+        err(\"bad\")\n\
+    } else if n == 3 {\n\
+        ok(0)\n\
+    } else {\n\
+        err(\"no\")\n\
+    }\n\
+}\n\n\
+fn ok_value(n: Int) -> Int {\n\
+    match honest(n) {\n\
+        ok(value) => value,\n\
+        err(why) => 0 - 1,\n\
+    }\n\
+}\n\n\
+fn err_size(n: Int) -> Int {\n\
+    match honest(n) {\n\
+        ok(value) => 0 - 1,\n\
+        err(why) => length(why),\n\
+    }\n\
+}\n";
+    let one = checked(source);
+    let program = deed_mir::lower(&one.module, &one.resolutions, &one.types).expect("this lowers");
+    let module = compile(&program).expect("this compiles");
+    assert_eq!(
+        call(&module, "ok_value", &[Value::I64(1)]).expect("ok(1) satisfies the ok clause"),
+        Some(Value::I64(1))
+    );
+    assert_eq!(
+        call(&module, "err_size", &[Value::I64(2)]).expect("err(\"bad\") has length 3"),
+        Some(Value::I64(3))
+    );
+    let Trap::Failed { code, message, .. } =
+        call(&module, "ok_value", &[Value::I64(3)]).expect_err("ok(0) breaks the ok clause")
+    else {
+        panic!("a broken ok clause should stop");
+    };
+    assert_eq!(code, deed_interp::codes::POSTCONDITION_FAILED);
+    assert_eq!(message, "`honest` did not keep this promise");
+    let Trap::Failed { code, .. } =
+        call(&module, "err_size", &[Value::I64(4)]).expect_err("err(\"no\") has length 2")
+    else {
+        panic!("a broken err clause should stop");
+    };
+    assert_eq!(code, deed_interp::codes::POSTCONDITION_FAILED);
+}
+
+/// `old(...)` is evaluated before the body and compared after it, even when
+/// the old expression performs an effect operation.
+#[test]
+fn a_postcondition_reads_old_effect_state_captured_at_entry() {
+    let source = "module a\n\n\
+effect Counter {\n\
+    fn value() -> Int\n\
+    fn bump(by: Int) -> ()\n\
+}\n\n\
+handler InMemory implements Counter {\n\
+    state count: Int\n\
+    fn value() -> Int { count }\n\
+    fn bump(by) -> () {\n\
+        count = count + by\n\
+    }\n\
+}\n\n\
+fn changes() -> Int\n\
+  uses Counter.value, Counter.bump,\n\
+  ensures ok => result == old(Counter.value()),\n\
+{\n\
+    Counter.bump(1)\n\
+    Counter.value()\n\
+}\n\n\
+fn answer() -> Int {\n\
+    with InMemory { count: 0 } {\n\
+        changes()\n\
+    }\n\
+}\n";
+    let trap = stopped(source, "answer", &[]);
+    let Trap::Failed { code, message, .. } = trap else {
+        panic!("the old value should not match the changed one");
+    };
+    assert_eq!(code, deed_interp::codes::POSTCONDITION_FAILED);
+    assert_eq!(message, "`changes` did not keep this promise");
+}
+
 /// A refinement the checker could not settle, broken by the value that
 /// reaches it.
 ///
@@ -198,6 +353,10 @@ fn the_codes_the_backend_uses_are_the_interpreters_codes() {
     assert_eq!(
         deed_mir::codes::PRECONDITION_FAILED,
         deed_interp::codes::PRECONDITION_FAILED
+    );
+    assert_eq!(
+        deed_mir::codes::POSTCONDITION_FAILED,
+        deed_interp::codes::POSTCONDITION_FAILED
     );
     assert_eq!(
         deed_mir::codes::NOT_RUNNABLE,
