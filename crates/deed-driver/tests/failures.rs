@@ -354,3 +354,116 @@ fn answer() -> Int { halve(8) }\n";
         Some(Value::I64(4))
     );
 }
+
+/// A function handed over as a value keeps its `where` clause in the compiled
+/// backend even when no direct call site proved it. The checker records
+/// preconditions for direct calls, so `halve` has no recorded caller; the
+/// lowering used to read that as "every caller proved it" and drop the check.
+#[test]
+fn a_function_passed_by_value_keeps_its_precondition_when_compiled() {
+    let source = "module a\n\n\
+         fn halve(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   n >= 0,\n\
+         {\n\
+         \x20   n / 2\n\
+         }\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn answer() -> Int { apply(halve, 0 - 2) }\n";
+    let trap = stopped(source, "answer", &[]);
+    let Trap::Failed { code, message, .. } = trap else {
+        panic!("the precondition should have stopped the call, not {trap}");
+    };
+    assert_eq!(code, deed_interp::codes::PRECONDITION_FAILED);
+    assert!(
+        message.contains("halve") && message.contains("requires"),
+        "the sentence should name the function and its clause: {message}"
+    );
+}
+
+/// A handler operation and a test block both hand a function over as a value
+/// just as a plain function body does, so both keep the precondition alive.
+#[test]
+fn handing_a_function_over_from_a_handler_or_test_keeps_its_precondition() {
+    let source = "module a\n\n\
+         fn halve(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   n >= 0,\n\
+         {\n\
+         \x20   n / 2\n\
+         }\n\n\
+         effect Ask {\n\
+         \x20   fn ask(n: Int) -> Int\n\
+         }\n\n\
+         handler H implements Ask {\n\
+         \x20   fn ask(n: Int) -> Int {\n\
+         \x20       let step: Fn(Int) -> Int = halve\n\
+         \x20       step(n)\n\
+         \x20   }\n\
+         }\n\n\
+         fn run(n: Int) -> Int\n\
+         \x20 uses\n\
+         \x20   Ask.ask,\n\
+         {\n\
+         \x20   Ask.ask(n)\n\
+         }\n\n\
+         fn answer() -> Int {\n\
+         \x20   with H {\n\
+         \x20       run(0 - 2)\n\
+         \x20   }\n\
+         }\n";
+    let trap = stopped(source, "answer", &[]);
+    assert!(
+        matches!(&trap, Trap::Failed { code, .. } if code == deed_interp::codes::PRECONDITION_FAILED),
+        "the handler operation should have stopped the call: {trap}"
+    );
+
+    let test_source = "module a\n\n\
+         fn halve(n: Int) -> Int\n\
+         \x20 where\n\
+         \x20   n >= 0,\n\
+         {\n\
+         \x20   n / 2\n\
+         }\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         test \"a function through a test\" {\n\
+         \x20   let value = apply(halve, 0 - 2)\n\
+         \x20   let seen = value\n\
+         }\n";
+    let one = checked(test_source);
+    let program =
+        deed_mir::lower_with_tests(&one.module, &one.resolutions, &one.types).expect("this lowers");
+    let module = compile(&program).expect("this compiles");
+    let test = program.tests.first().expect("the program declares a test");
+    let trap = call(&module, &test.body, &[]).expect_err("the test should have stopped");
+    assert!(
+        matches!(&trap, Trap::Failed { code, .. } if code == deed_interp::codes::PRECONDITION_FAILED),
+        "the test should have stopped the call: {trap}"
+    );
+}
+
+/// An operator is reached through the syntax rather than a named call, so the
+/// checker records no call site under the function's name. Binding the
+/// function to the operator still counts as handing it over.
+#[test]
+fn an_operator_target_keeps_its_precondition_when_compiled() {
+    let source = "module a\n\n\
+         record Money { cents: Int }\n\n\
+         operator + = plus\n\n\
+         fn plus(left: Money, right: Money) -> Money\n\
+         \x20 where\n\
+         \x20   left.cents >= 0,\n\
+         {\n\
+         \x20   Money { cents: left.cents + right.cents }\n\
+         }\n\n\
+         fn answer() -> Money {\n\
+         \x20   let a = Money { cents: 0 - 1 }\n\
+         \x20   let b = Money { cents: 2 }\n\
+         \x20   a + b\n\
+         }\n";
+    let trap = stopped(source, "answer", &[]);
+    assert!(
+        matches!(&trap, Trap::Failed { code, .. } if code == deed_interp::codes::PRECONDITION_FAILED),
+        "the bound operator should have stopped the call: {trap}"
+    );
+}
