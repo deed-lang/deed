@@ -1794,6 +1794,27 @@ fn a_repeated_clause_is_reported_and_still_collected() {
 }
 
 #[test]
+fn an_empty_contract_clause_is_reported() {
+    for (kw, source) in [
+        ("where", "module a\n\nfn f() -> Int where { 1 }\n"),
+        ("uses", "module a\n\nfn f() -> Int uses { 1 }\n"),
+        ("ensures", "module a\n\nfn f() -> Int ensures { 1 }\n"),
+    ] {
+        let (sources, parsed) = parse_source(source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::UNEXPECTED_TOKEN],
+            "`{kw}` with no items should be one syntax error"
+        );
+        let text = render_human(&sources, &parsed.diagnostics[0]);
+        assert!(
+            text.contains(&format!("`{kw}` needs at least one clause before the body")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn an_ensures_outcome_must_be_ok_or_err() {
     let (sources, parsed) =
         parse_source("module a\n\nfn f() -> Int\n  ensures maybe => true,\n{ 0 }\n");
