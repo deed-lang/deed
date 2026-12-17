@@ -4277,9 +4277,10 @@ impl Lowering<'_> {
 
         // The environment a value carries. Nothing is captured, so it holds
         // the code pointer and nothing else.
+        let known = format!("{}/value of `{name}`", self.units[self.at].path);
         let shape = crate::LayoutId(self.shapes.len());
         self.shapes.push(crate::Layout {
-            name: format!("value of `{name}`"),
+            name: known.clone(),
             choice: false,
             variants: vec![crate::Variant {
                 name: "closure".to_string(),
@@ -4290,7 +4291,6 @@ impl Lowering<'_> {
             }],
         });
 
-        let known = format!("value of `{name}`");
         if let Some(index) = self.instantiated.get(&known).copied() {
             return Ok(Expr::Make {
                 layout: shape,
