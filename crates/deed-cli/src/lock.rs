@@ -124,9 +124,9 @@ fn parse(text: &str) -> Result<Vec<Entry>, String> {
             return Err(format!("line {}: hash is not 64 hex digits", i + 2));
         }
         let mut digest = [0u8; 32];
-        for (j, pair) in hex_part.as_bytes().chunks_exact(2).enumerate() {
-            let pair =
-                std::str::from_utf8(pair).map_err(|_| format!("line {}: invalid hex", i + 2))?;
+        for (j, pair) in hex_part.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            let pair = std::str::from_utf8(&pair[..])
+                .map_err(|_| format!("line {}: invalid hex", i + 2))?;
             digest[j] =
                 u8::from_str_radix(pair, 16).map_err(|_| format!("line {}: invalid hex", i + 2))?;
         }
