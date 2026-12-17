@@ -3035,15 +3035,13 @@ impl Lowering<'_> {
                 else_branch,
                 span,
             } => {
-                // The checker records a type against each arm rather than
-                // against the `if`, so this asks the arm. Both arms agree by
-                // the time anything gets here, which is what the checker was
-                // for.
-                let ty = match &then_branch.tail {
-                    Some(tail) => self.ty_at(tail.span())?,
-                    None => Ty::Unit,
-                };
-                let _ = span;
+                // Ask for the whole expression's type. Reading the then
+                // branch's tail was wrong when that branch leaves by
+                // `return`: it has no tail, the result is `Never`, and the
+                // `if` still has the other branch's value type (`Int`), so
+                // the module failed validation with a Unit-typed `if` that
+                // left a value behind.
+                let ty = self.ty_at(*span)?;
                 let otherwise = match else_branch {
                     None => Block::of(Expr::Unit),
                     Some(other) => Block::of(self.expr(other)?),

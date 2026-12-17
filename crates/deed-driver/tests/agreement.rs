@@ -118,6 +118,16 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 53,
         },
+        // An `if` used as a value whose one branch doubles as a `return` has
+        // no tail expression there, yet the whole `if` still has the other
+        // branch's type. Deriving the type from the then tail gave it Unit
+        // and the module failed validation for leaving a value behind.
+        Agreed {
+            name: "an if value with a returning branch",
+            source: "module a\n\nfn pick(flag: Bool) -> Int {\n    let x = if flag { return 5 } else { 2 }\n    x + 1\n}\n\nfn answer() -> Int { pick(true) * 10 + pick(false) }\n\ntest \"a returning branch does not change the value type\" {\n    assert pick(true) == 5\n    assert pick(false) == 3\n}\n",
+            call: "answer",
+            expect: 53,
+        },
         // A literal's fields and a handler's initial state are evaluated in
         // the order they are written, even though the layout stores them in
         // declaration order. The backend used to lower field expressions in
