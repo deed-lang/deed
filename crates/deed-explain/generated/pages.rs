@@ -120,8 +120,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED6002",
         name: "PRECONDITION_FAILED",
         text: "A `where` clause that did not hold on entry. A bug in the caller.",
-        example: None,
-        example_source: None,
+        example: Some("module a\n\nfn halve(n: Int) -> Int\n  where\n    n >= 0,\n{\n    n / 2\n}\n\nfn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\ntest \"a function through a test\" {\n    let value = apply(halve, 0 - 2)\n    let seen = value\n}\n"),
+        example_source: Some("crates/deed-driver/tests/failures.rs"),
     },
     Page {
         code: "DEED6003",
