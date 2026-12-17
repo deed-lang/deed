@@ -125,11 +125,14 @@ fn run(
         return refused(deed_driver::NOTHING_TO_RUN.to_string());
     };
 
-    let failure = run
-        .result
-        .as_ref()
-        .err()
-        .map(|diagnostic| deed_diagnostics::render_human(&sources, diagnostic));
+    let failure = match &run.result {
+        Ok(deed_interp::Value::Result { ok: false, value }) => Some(match &**value {
+            deed_interp::Value::Str(text) => text.to_string(),
+            other => other.to_string(),
+        }),
+        Ok(_) => None,
+        Err(diagnostic) => Some(deed_diagnostics::render_human(&sources, diagnostic)),
+    };
     Ended {
         output: run.output,
         exit: i32::from(failure.is_some()),
