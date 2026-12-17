@@ -818,3 +818,59 @@ fn disconnecting_ends_the_session() {
     assert_eq!(next, Next::Stop);
     assert_eq!(replies[0].get("success"), Some(&Json::Bool(true)));
 }
+
+/// JSON numbers are i64, and a client can send the ends of that range where
+/// a frame id, variable reference or breakpoint line is expected. None of
+/// those conversions may overflow or panic the adapter.
+#[test]
+fn extreme_client_numbers_do_not_overflow_the_session() {
+    let mut session = Session::new();
+    let request = |seq: i64, command: &str, arguments: Json| {
+        Json::object(vec![
+            ("seq", Json::number(seq)),
+            ("type", Json::string("request")),
+            ("command", Json::string(command)),
+            ("arguments", arguments),
+        ])
+    };
+
+    let (replies, next) = session.handle(&request(
+        1,
+        "scopes",
+        Json::object(vec![("frameId", Json::number(i64::MAX))]),
+    ));
+    assert_eq!(next, Next::Continue);
+    assert_eq!(replies[0].get("success"), Some(&Json::Bool(true)));
+
+    let (replies, next) = session.handle(&request(
+        2,
+        "variables",
+        Json::object(vec![("variablesReference", Json::number(i64::MIN))]),
+    ));
+    assert_eq!(next, Next::Continue);
+    assert_eq!(replies[0].get("success"), Some(&Json::Bool(true)));
+    assert_eq!(
+        replies[0]
+            .at(&["body", "variables"])
+            .and_then(Json::as_array),
+        Some(&[][..]),
+        "an impossible reference has no variables"
+    );
+
+    let (replies, next) = session.handle(&request(
+        3,
+        "setBreakpoints",
+        Json::object(vec![
+            (
+                "source",
+                Json::object(vec![("path", Json::string("missing.deed"))]),
+            ),
+            (
+                "breakpoints",
+                Json::Array(vec![Json::object(vec![("line", Json::number(i64::MIN))])]),
+            ),
+        ]),
+    ));
+    assert_eq!(next, Next::Continue);
+    assert_eq!(replies[0].get("success"), Some(&Json::Bool(true)));
+}
