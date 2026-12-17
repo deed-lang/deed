@@ -173,6 +173,31 @@ fn review_receipts_authority_and_a_weaker_obligation() {
 }
 
 #[test]
+fn review_ignores_shipped_modules_added_by_an_import() {
+    let scratch = Scratch::new("review-shipped");
+    scratch.write("before/app.deed", "module app\n\nfn f() -> Int { 1 }\n");
+    scratch.write(
+        "after/app.deed",
+        "module app\n\nuse std/list.{map}\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| n + 1)\n}\n",
+    );
+    let output = run(&[
+        "review",
+        "--before",
+        scratch.path().join("before").to_str().unwrap(),
+        "--after",
+        scratch.path().join("after").to_str().unwrap(),
+        "--format=json",
+    ]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains("\"clean\":true"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stdout(&output).contains("std/list"), "{}", stdout(&output));
+}
+
+#[test]
 fn review_json_is_one_stable_receipt_object() {
     let scratch = Scratch::new("review-json");
     let (before, after) = review_fixture(&scratch);
