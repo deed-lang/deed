@@ -108,8 +108,14 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        // Ask the directory entry rather than following the path: a symlink
+        // to a parent directory looks like a directory, and walking into it
+        // loops until the path is too long or the stack runs out.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
 
-        if path.is_dir() {
+        if kind.is_dir() {
             // Build output and version control are not source. A dot directory
             // is somebody's tooling, and walking into one is how a language
             // server ends up reading a few thousand files it was not asked
@@ -118,7 +124,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
                 continue;
             }
             collect(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "deed") {
+        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "deed") {
             out.push(path);
         }
     }
@@ -203,6 +209,42 @@ mod tests {
         assert_eq!(files.len(), 2, "{files:?}");
         assert!(files[0].ends_with("a.deed"), "{files:?}");
         assert!(files[1].ends_with("b.deed"), "{files:?}");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_symlink_loop_in_the_workspace_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!(
+            "deed-workspace-loop-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.deed"), "module a\n").unwrap();
+        let link = dir.join("loop");
+
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&dir, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&dir, &link).is_ok();
+
+        if !made {
+            std::fs::remove_dir_all(dir).ok();
+            return;
+        }
+
+        let workspace = Workspace {
+            roots: vec![dir.clone()],
+        };
+        let files = workspace.files();
+        assert_eq!(
+            files.len(),
+            1,
+            "a symlink loop should not duplicate or walk: {files:?}"
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }
