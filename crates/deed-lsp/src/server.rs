@@ -3153,6 +3153,30 @@ fn error(id: &Json, code: i64, message: &str) -> Json {
 mod tests {
     use super::*;
 
+    #[test]
+    fn effect_identity_rejects_imported_non_effects() {
+        let mut sources = SourceMap::new();
+        let dep = sources.add(
+            "dep.deed".to_string(),
+            "module dep\n\nfn f() -> Int { 1 }\n".to_string(),
+        );
+        let app = sources.add(
+            "main.deed".to_string(),
+            "module app\n\nuse dep.{f}\n\nfn g() -> Int { f() }\n".to_string(),
+        );
+        let checks = deed_driver::check_all(&sources, &[app, dep]);
+        let checked = checks
+            .iter()
+            .find(|checked| checked.file == app)
+            .expect("the app was checked");
+        let (def, _) = checked
+            .resolutions
+            .defs()
+            .find(|(_, data)| data.kind == DefKind::Import && data.name == "f")
+            .expect("the imported function");
+        assert!(effect_identity(checked, def).is_none());
+    }
+
     const URI: &str = "file:///work/two.deed";
     /// A file that reaches for a module living inside the compiler.
     const IMPORTER: &str = "module two\n\nuse std/list.{map}\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| n + 1)\n}\n";
