@@ -234,3 +234,72 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// either work later. See
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
+
+/// A `return` written where there is no function to return from.
+///
+/// A test block and a handler's `finally` block are bodies without a return
+/// type. `Stmt::Return` read the return stack, found nothing, and used
+/// `Unknown`, so the statement passed `deed check`. In a test the interpreter
+/// then treated the early exit as a passing test and skipped every assertion
+/// after it; in a `finally` block it returned from whichever `with` block
+/// happened to be running.
+pub const RETURN_OUTSIDE_FUNCTION: &str = "DEED4039";
+
+/// `unchanged(...)` naming something that is not an effect.
+///
+/// The clause compares handler state across a call, and only an effect has
+/// state. Naming a record or a local passed `deed check` and reached the
+/// interpreter as "the interpreter cannot run this effect reference", whose
+/// own note says a checked file should never get there.
+pub const UNCHANGED_NEEDS_EFFECT: &str = "DEED4038";
+
+/// A `with` handler that is not a handler declaration.
+///
+/// `with` installs handlers: it discharges the effect a handler implements
+/// for the block it wraps. A record or any other value passed there was never
+/// checked, and reached the interpreter as "the interpreter cannot run this
+/// handler", a message that says a checked file should not get there.
+pub const NOT_A_HANDLER: &str = "DEED4037";
+
+/// `old(...)` or `unchanged(...)` written outside a contract clause.
+///
+/// Both name a value on entry to a call, which only a contract clause has.
+/// The checker accepted them anywhere, and a body using one passed
+/// `deed check` only to stop at run time with "the interpreter cannot run
+/// `old` outside a contract" — a message whose note says a checked file
+/// should never reach it.
+pub const CONTRACT_ONLY: &str = "DEED4036";
+
+/// A record, variant, effect or handler that declares one member name twice.
+///
+/// Two fields with one name make a literal, a field read and a pattern each
+/// choose between them silently; two effect operations or two handler bodies
+/// with one name make a call choose. The resolver catches two top-level
+/// declarations with one name and two bindings with one name, but never
+/// looked inside a declaration's own member list.
+pub const DUPLICATE_MEMBER: &str = "DEED4035";
+
+/// A record or variant literal that gives the same field twice.
+///
+/// The two values disagree silently: the interpreter keeps the last and the
+/// compiled backend reads the first, and `check_literal_fields` tracked which
+/// fields were seen for the missing-field check without noticing a repeat.
+pub const DUPLICATE_FIELD: &str = "DEED4034";
+
+/// A `let` whose pattern does not always match.
+///
+/// `let` has no second arm, so a refutable pattern leaves every name it names
+/// unbound when the shape does not match, and the failure appears later as a
+/// name that resolves to nothing at run time. Records have one shape and can
+/// be taken apart with `let`; a choice variant, a `Result`, a literal or a
+/// boolean needs a `match`.
+pub const REFUTABLE_LET: &str = "DEED4033";
+
+/// A record or variant pattern that names the same field twice.
+///
+/// A pattern is how a value is taken apart, and naming one field twice leaves
+/// two binders or two nested patterns for one field. The interpreter bound
+/// both from the same value and the compiled backend lowered both reads, so
+/// the program had an ambiguous answer the checker never mentioned. Each
+/// field is matched once.
+pub const DUPLICATE_PATTERN_FIELD: &str = "DEED4041";
