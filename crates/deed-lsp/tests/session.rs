@@ -194,6 +194,25 @@ const GOOD: &str = "module a\n\nfn f(n: Int) -> Int {\n    n + n\n}\n";
 const BAD: &str = "module a\n\nfn f(n: Int) -> String {\n    n\n}\n";
 
 #[test]
+fn a_second_initialize_is_refused() {
+    let sent = session(&[request(1, "initialize"), request(2, "initialize")]);
+    assert_eq!(sent.len(), 2, "one response per request");
+    assert_eq!(sent[1].at(&["id"]).and_then(Json::as_i64), Some(2));
+    let error = sent[1]
+        .get("error")
+        .expect("a second initialize is an error, not a second handshake");
+    assert_eq!(error.get("code").and_then(Json::as_i64), Some(-32600));
+    assert!(
+        error
+            .get("message")
+            .and_then(Json::as_str)
+            .is_some_and(|message| message.contains("already been initialized")),
+        "{}",
+        sent[1].to_text()
+    );
+}
+
+#[test]
 fn initialize_says_what_the_server_can_do() {
     let sent = session(&[request(1, "initialize")]);
 
@@ -1901,12 +1920,12 @@ fn implementation_finds_a_handler_in_another_workspace_file() {
     // The walk is over the workspace, not the open buffer. A pin that only
     // looks at one file would still pass the same-file test above.
     let scratch = Scratch::new("impl-across");
-    let effect = "module scratch/effect\n\n\
+    let effect = "module scratch/effects\n\n\
          effect Log {\n\
          \x20   fn note(line: String) -> ()\n\
          }\n";
     let handlers = "module scratch/handlers\n\n\
-         use scratch/effect.{Log}\n\n\
+         use scratch/effects.{Log}\n\n\
          handler Quiet implements Log {\n\
          \x20   fn note(line: String) -> () {}\n\
          }\n";
@@ -1932,6 +1951,48 @@ fn implementation_finds_a_handler_in_another_workspace_file() {
     assert_eq!(
         locations[0].at(&["uri"]).and_then(Json::as_str),
         Some(handlers_uri.as_str()),
+        "{reply:?}"
+    );
+    assert_eq!(
+        locations[0]
+            .at(&["range", "start", "line"])
+            .and_then(Json::as_i64),
+        Some(4),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn implementation_does_not_confuse_same_named_effects_across_modules() {
+    let scratch = Scratch::new("impl-same-name");
+    let source_a = "module scratch/a\n\n\
+         effect Tick { fn tick() -> () }\n\n\
+         handler A implements Tick { fn tick() -> () {} }\n";
+    let source_b = "module scratch/b\n\n\
+         effect Tick { fn tick() -> () }\n\n\
+         handler B implements Tick { fn tick() -> () {} }\n";
+    let a = scratch.write("a.deed", source_a);
+    let b = scratch.write("b.deed", source_b);
+
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&a, source_a),
+        did_open(&b, source_b),
+        // The `Tick` effect declared in scratch/a.
+        at(2, "textDocument/implementation", &a, 2, 7),
+    ]);
+    let reply = sent
+        .iter()
+        .find(|m| m.at(&["id"]).and_then(Json::as_i64) == Some(2))
+        .expect("implementation reply");
+    let locations = reply
+        .at(&["result"])
+        .and_then(Json::as_array)
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    assert_eq!(locations.len(), 1, "{reply:?}");
+    assert_eq!(
+        locations[0].at(&["uri"]).and_then(Json::as_str),
+        Some(a.as_str()),
         "{reply:?}"
     );
     assert_eq!(
@@ -3182,6 +3243,23 @@ fn a_field_receiver_expands_through_the_field() {
 }
 
 #[test]
+fn a_try_operand_expands_through_the_try() {
+    let source = "module a\n\nfn make() -> Result<Int, String> { ok(1) }\n\n\
+                  fn f() -> Result<Int, String> {\n    let v = make()?\n    ok(v)\n}\n";
+    assert_eq!(
+        selection_chain(source, 5, 13),
+        vec![
+            (5, 12, 5, 16), // `make`
+            (5, 12, 5, 18), // `make()`
+            (5, 12, 5, 19), // `make()?`
+            (5, 4, 5, 19),  // `let v = make()?`
+            (4, 30, 7, 1),  // fn body
+            (4, 0, 7, 1),   // fn
+        ]
+    );
+}
+
+#[test]
 fn a_list_element_expands_through_the_list() {
     let source = "module a\n\nfn f() -> List<Int> {\n    [1, 2]\n}\n";
     // Second element: without the List arm the chain never names the brackets.
@@ -3737,6 +3815,24 @@ fn a_use_line_offers_what_the_other_module_exports() {
 }
 
 #[test]
+fn a_multiline_use_list_offers_the_exports_while_typing_on_a_later_line() {
+    let scratch = Scratch::new("completion-use-multiline");
+    scratch.write("one.deed", EXPORTER);
+    let two = scratch.write("two.deed", IMPORTER);
+
+    let typing = "module scratch/two\n\nuse scratch/one.{\n    double,\n    ";
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&two, typing),
+        // On the line after an already written imported name.
+        completion(2, &two, 4, 4),
+    ]);
+
+    let found = labels(sent.last().unwrap());
+    assert!(found.contains(&"double".to_string()), "{found:?}");
+}
+
+#[test]
 fn a_use_line_offers_what_the_module_that_ships_exports() {
     // The names in a module that lives inside the compiler are the ones least
     // likely to be remembered exactly, because there is no file to go and look
@@ -3934,6 +4030,149 @@ fn a_call_inside_an_argument_is_the_one_answered_about() {
 }
 
 #[test]
+fn a_block_comment_in_an_argument_list_does_not_break_signature_help() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /* ) \" */ 2)\n\
+         }\n";
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        // Just before the `2`, after a block comment containing `)` and `"`.
+        signature_help(2, URI, 7, 21),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+fn position_of(source: &str, offset: usize) -> (u32, u32) {
+    let before = &source[..offset];
+    let line = before.matches('\n').count() as u32;
+    let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+    (line, character)
+}
+
+#[test]
+fn nested_block_comments_are_skipped_whole() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1 /* outer /* inner */ , ) \" still outer */, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn a_comment_that_closes_before_a_comma_leaves_that_comma_to_the_call() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /**/ 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn a_comment_after_the_first_argument_does_not_hide_the_second_comma() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1 /* closes */, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn division_is_not_a_block_comment_in_signature_help() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(4 / 2, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn an_unterminated_block_comment_keeps_the_open_call() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /* still open\n";
+    let offset = source.len() - 1;
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
 fn a_comma_in_a_list_belongs_to_the_list() {
     let source = "module a\n\n\
          fn total(items: List<Int>, extra: Int) -> Int {\n\
@@ -3997,6 +4236,56 @@ fn a_parenthesis_inside_a_string_does_not_open_a_call() {
             .is_some_and(Json::is_null),
         "the `(` inside the string should not have opened a call"
     );
+}
+
+#[test]
+fn parameter_offsets_count_utf16_code_units() {
+    let source = "module a\n\n\
+         record \u{10400} { n: Int }\n\n\
+         fn take(value: \u{10400}, extra: Int) -> Int {\n\
+         \x20   value.n + extra\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   take(\u{10400} { n: 1 }, 2)\n\
+         }\n";
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, 9, 9),
+    ]);
+    let reply = sent
+        .iter()
+        .find(|m| m.at(&["id"]).and_then(Json::as_i64) == Some(2))
+        .expect("signature reply");
+    let signature = reply
+        .at(&["result", "signatures"])
+        .and_then(Json::as_array)
+        .and_then(|items| items.first())
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    assert_eq!(
+        signature.get("label").and_then(Json::as_str),
+        Some("take(\u{10400}, Int) -> Int"),
+        "{reply:?}"
+    );
+    let parameters = signature
+        .at(&["parameters"])
+        .and_then(Json::as_array)
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    let offsets: Vec<Vec<i64>> = parameters
+        .iter()
+        .map(|parameter| {
+            parameter
+                .get("label")
+                .and_then(Json::as_array)
+                .unwrap()
+                .iter()
+                .filter_map(Json::as_i64)
+                .collect()
+        })
+        .collect();
+    // `\u{10400}` is two UTF-16 code units, so the first parameter ends at 7
+    // and the second starts at 9.
+    assert_eq!(offsets, vec![vec![5, 7], vec![9, 12]], "{reply:?}");
 }
 
 #[test]

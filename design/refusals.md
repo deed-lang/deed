@@ -145,7 +145,7 @@ it is a bigger change than it looks.
 Looked at more than once, most recently for the shape of `ok`/`err`. `Ty::Result` and
 `Ty::List` are named in the type checker and in both crates the backend added, since a list
 has to be laid out in memory and compiled as well as checked. What actually names `Result`'s
-two variants, `?` and the outcome an `ensures` clause is keyed by, reaches into nine of the
+two variants, `?` and the outcome an `ensures` clause is keyed by, reaches into ten of the
 twenty crates in this workspace. Declaring `Result` in a prelude module moves the first,
 small set of references and leaves the second, load-bearing set exactly where it was, with a
 module lookup added in front of a type the syntax already knows the shape of: not a smaller

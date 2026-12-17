@@ -339,11 +339,12 @@ fn enumerate<T>(items: List<T>) -> List<Pair<Int, T>> {
 // not positive, or longer than the list, is an empty answer rather than an
 // error: the call is usually `windows(xs, n)` where `n` came from arithmetic.
 fn windows<T>(items: List<T>, size: Int) -> List<List<T>> {
-    if size <= 0 {
+    let count = length(items)
+    if size <= 0 || size > count {
         []
     } else {
         for item at index in items with out = [] {
-            if index + size <= length(items) {
+            if index <= count - size {
                 push(out, take(drop(items, index), size))
             } else {
                 out
@@ -492,7 +493,10 @@ fn sort<T, uses r>(items: List<T>, before: Fn(T, T) uses r -> Bool) -> List<T>
     r,
 {
     for item in items with sorted = [] {
-        let parts = partition(sorted, |existing: T| before(existing, item))
+        // An existing element stays in front when the new one does not
+        // strictly precede it. Putting the new element before equals reverses
+        // a run of equal elements on every insert.
+        let parts = partition(sorted, |existing: T| !before(item, existing))
         concat(push(parts.kept, item), parts.rest)
     }
 }
@@ -687,6 +691,9 @@ test "windows walks overlapping slices" {
     assert windows([1, 2], 3) == []
     assert windows([1, 2, 3], 0) == []
     assert windows([], 1) == []
+    // A size longer than the list is empty without computing `index + size`,
+    // which overflowed for a caller passing nearly `Int.max`.
+    assert windows([1, 2, 3], Int.max) == []
 }
 
 test "chunks walks non-overlapping slices" {
@@ -755,6 +762,12 @@ test "sort places each element among what came before it" {
     assert sort([3, 1, 2], |a: Int, b: Int| a > b) == [3, 2, 1]
     assert sort([1], |a: Int, b: Int| a < b) == [1]
     assert sort([], |a: Int, b: Int| a < b) == []
+
+    let first = Pair { left: 1, right: "first" }
+    let second = Pair { left: 1, right: "second" }
+    let by_left = |a: Pair<Int, String>, b: Pair<Int, String>| a.left < b.left
+    assert sort([first, second], by_left) == [first, second]
+    assert sort([second, first, second], by_left) == [second, first, second]
 }
 
 test "sum adds the list up, and an empty one comes to zero" {

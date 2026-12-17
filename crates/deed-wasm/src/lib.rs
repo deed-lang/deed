@@ -392,14 +392,26 @@ pub fn run_source(source: &str) -> String {
             json_string(line)
         ));
     }
-    match run.result {
+    match &run.result {
+        Ok(deed_interp::Value::Result { ok: false, value }) => out.push_str(&format!(
+            "{{\"kind\":\"result\",\"ok\":false,\"message\":{}}}\n",
+            json_string(&main_error_message(value))
+        )),
         Ok(_) => out.push_str("{\"kind\":\"result\",\"ok\":true}\n"),
         Err(failure) => out.push_str(&format!(
             "{{\"kind\":\"result\",\"ok\":false,\"diagnostic\":{}}}\n",
-            render_json(&sources, &failure)
+            render_json(&sources, failure)
         )),
     }
     out
+}
+
+/// The payload of an `err` returned by `main`, without quoting strings.
+fn main_error_message(value: &deed_interp::Value) -> String {
+    match value {
+        deed_interp::Value::Str(text) => text.to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Formats the page's file, or says why it cannot.
@@ -1228,5 +1240,16 @@ mod tests {
     fn fmt_source_agrees_with_the_exported_boundary() {
         let source = "module main\n\nfn main( ) -> Int {\n  1\n}\n";
         assert_eq!(fmt_source(source), call_export(deed_fmt, source));
+    }
+
+    #[test]
+    fn a_main_returning_err_reports_failure_rather_than_ok() {
+        let json = run_source(
+            "module main\n\nfn main(sys: System) -> Result<(), String> {\n    err(\"something failed\")\n}\n",
+        );
+        assert_eq!(
+            json,
+            "{\"kind\":\"result\",\"ok\":false,\"message\":\"something failed\"}\n"
+        );
     }
 }

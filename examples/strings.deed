@@ -213,7 +213,11 @@ test "trimming" {
     // table nobody reading the signature can see.
     assert cleaned(" \t\r\nboth ends\n\r\t ") == "both ends"
     // The reason it exists: a line off the end of a file written on Windows.
-    assert cleaned(at(split("first\r\nsecond\r\n", "\n"), 0)?) == "first"
+    let first = match at(split("first\r\nsecond\r\n", "\n"), 0) {
+        ok(first_line) => first_line,
+        err(_) => "",
+    }
+    assert cleaned(first) == "first"
 
     // Case is the same bargain as whitespace: the twenty-six letters, written
     // down, rather than a table nobody reading the signature can see. Digits
