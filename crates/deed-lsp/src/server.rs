@@ -2182,6 +2182,33 @@ fn kind_of(kind: DefKind) -> i64 {
     }
 }
 
+/// What remains after a nested block comment starting at `/*`.
+///
+/// The slice walks forward one matched pattern at a time rather than an index
+/// by arithmetic, so every arm that consumes text makes progress.
+fn skip_block_comment(mut rest: &[u8]) -> &[u8] {
+    let mut depth = 1usize;
+    match rest {
+        [_, _, tail @ ..] => rest = tail,
+        _ => return rest,
+    }
+    while depth > 0 {
+        match rest {
+            [b'/', b'*', tail @ ..] => {
+                depth += 1;
+                rest = tail;
+            }
+            [b'*', b'/', tail @ ..] => {
+                depth -= 1;
+                rest = tail;
+            }
+            [_, tail @ ..] => rest = tail,
+            [] => break,
+        }
+    }
+    rest
+}
+
 /// The name being called and the argument index, for the innermost call the
 /// cursor is inside.
 ///
@@ -2212,6 +2239,15 @@ fn call_site(before: &str) -> Option<(u32, usize)> {
                 while at < bytes.len() && bytes[at] != b'\n' {
                     at += 1;
                 }
+                continue;
+            }
+            // Block comments nest, and a bracket, quote or comma inside one
+            // is comment text rather than syntax. Skipping them keeps a
+            // comment in an argument list from closing the call or starting
+            // a phantom string that swallowed the rest of the call.
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let after = skip_block_comment(&bytes[at..]);
+                at = bytes.len().saturating_sub(after.len());
                 continue;
             }
             opener @ (b'(' | b'[' | b'{') => open.push((opener, at, 0)),

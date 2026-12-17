@@ -3953,6 +3953,149 @@ fn a_call_inside_an_argument_is_the_one_answered_about() {
 }
 
 #[test]
+fn a_block_comment_in_an_argument_list_does_not_break_signature_help() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /* ) \" */ 2)\n\
+         }\n";
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        // Just before the `2`, after a block comment containing `)` and `"`.
+        signature_help(2, URI, 7, 21),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+fn position_of(source: &str, offset: usize) -> (u32, u32) {
+    let before = &source[..offset];
+    let line = before.matches('\n').count() as u32;
+    let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+    (line, character)
+}
+
+#[test]
+fn nested_block_comments_are_skipped_whole() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1 /* outer /* inner */ , ) \" still outer */, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn a_comment_that_closes_before_a_comma_leaves_that_comma_to_the_call() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /**/ 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn a_comment_after_the_first_argument_does_not_hide_the_second_comma() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1 /* closes */, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn division_is_not_a_block_comment_in_signature_help() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(4 / 2, 2)\n\
+         }\n";
+    let offset = source.rfind("2)").unwrap();
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
+fn an_unterminated_block_comment_keeps_the_open_call() {
+    let source = "module a\n\n\
+         fn add(left: Int, right: Int) -> Int {\n\
+         \x20   left + right\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   add(1, /* still open\n";
+    let offset = source.len() - 1;
+    let (line, character) = position_of(source, offset);
+
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, line, character),
+    ]);
+
+    let (label, active) = signature(sent.last().unwrap());
+    assert_eq!(label, "add(Int, Int) -> Int");
+    assert_eq!(active, 1);
+}
+
+#[test]
 fn a_comma_in_a_list_belongs_to_the_list() {
     let source = "module a\n\n\
          fn total(items: List<Int>, extra: Int) -> Int {\n\
