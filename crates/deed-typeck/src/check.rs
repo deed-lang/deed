@@ -3407,10 +3407,10 @@ impl<'a> Checker<'a> {
                 // first reported `Color` as a non-value; the resolved member
                 // says this path is a value without looking at `Color` as an
                 // expression at all.
-                if let Some(def) = self.resolutions.resolution(name.span) {
-                    if self.resolutions.def(def).kind == DefKind::Variant {
-                        return self.variant_ty(def);
-                    }
+                if let Some(def) = self.resolutions.resolution(name.span)
+                    && self.resolutions.def(def).kind == DefKind::Variant
+                {
+                    return self.variant_ty(def);
                 }
                 let receiver_ty = self.infer(receiver);
                 // A resolved name here means the `.` was qualification, which
