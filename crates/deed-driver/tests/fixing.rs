@@ -935,6 +935,24 @@ fn a_span_whose_end_is_inside_a_character_is_skipped() {
 }
 
 #[test]
+fn finishing_on_the_last_round_is_not_giving_up() {
+    let result = fix("", |text| {
+        if text.len() >= 8 {
+            return Vec::new();
+        }
+        let end = text.len() as u32;
+        vec![with_fix(
+            Span::new(end, end),
+            "x",
+            Applicability::MachineApplicable,
+        )]
+    });
+    assert_eq!(result.source, "xxxxxxxx");
+    assert_eq!(result.applied, 8);
+    assert!(!result.gave_up, "nothing was left to fix");
+}
+
+#[test]
 fn two_fixes_that_undo_each_other_terminate() {
     // Nothing in the compiler does this today. The bound is here so that when
     // something eventually does, it stops rather than hangs.

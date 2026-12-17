@@ -105,10 +105,11 @@ pub fn fix(source: &str, mut check: impl FnMut(&str) -> Vec<Diagnostic>) -> Fixe
         current = next;
     }
 
+    let pending = collect(&check(&current));
     Fixed {
         source: current,
         applied,
-        gave_up: true,
+        gave_up: !pending.edits.is_empty(),
     }
 }
 
