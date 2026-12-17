@@ -4,11 +4,8 @@
 // shortcut. Left for whoever wants that wall next.
 //
 // `encoded` recurses on nested `Items` through `map`, passing itself as a
-// value rather than calling itself by name, and `deed fix` says that needs
-// no `uses Diverge`: DEED5001 walks the direct call graph, and a function
-// handed to `map` is never called by name from inside itself, only inside
-// `map`'s own `for`. The recursion is real at runtime; the cycle the checker
-// looks for is not.
+// value rather than calling itself by name. The call graph treats that mention
+// as a possible edge, so the cycle is declared with `Diverge`.
 module examples/json
 
 use std/list.{map}
@@ -21,7 +18,10 @@ choice Value {
     Items { value: List<Value> },
 }
 
-fn encoded(json: Value) -> String {
+fn encoded(json: Value) -> String
+  uses
+    Diverge,
+{
     match json {
         Null => "null",
         Boolean { value } => if value {
