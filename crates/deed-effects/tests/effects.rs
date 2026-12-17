@@ -835,6 +835,35 @@ fn the_call_site_hears_about_a_star_rather_than_about_a_capability() {
     );
 }
 
+#[test]
+fn an_imported_effect_handler_only_discharges_its_own_effect() {
+    let ledger = "module ledger\n\n\
+        effect Ledger {\n\
+        \x20 fn post(amount: Int) -> ()\n\
+        }\n";
+    let (sources, _, _, analysis) = analyse_source_in(
+        "module a\n\n\
+         use ledger.{Ledger}\n\n\
+         effect Audit { fn append(n: Int) -> () }\n\n\
+         handler InMemory implements Ledger {\n\
+         \x20 fn post(amount) -> () { }\n\
+         }\n\n\
+         test \"writes an audit note\" {\n\
+         \x20 with InMemory {\n\
+         \x20   Audit.append(1)\n\
+         \x20 }\n\
+         }\n",
+        &universe_of(&[ledger]),
+    );
+    assert_eq!(
+        codes_of(&analysis.diagnostics),
+        vec![codes::UNHANDLED_EFFECT],
+        "{}",
+        rendered(&sources, &analysis.diagnostics)
+    );
+    assert!(rendered(&sources, &analysis.diagnostics).contains("`Audit.append`"));
+}
+
 // -- rows across a module boundary -----------------------------------------
 
 #[test]
@@ -1090,6 +1119,36 @@ fn broken_input_does_not_panic() {
     );
 }
 
+/// A function that hands itself to another function is still recursive: the
+/// other function can call the value it was given. Passing the name as a value
+/// used to be invisible to the call graph, so the cycle did not need
+/// `Diverge`.
+#[test]
+fn recursion_through_a_function_value_needs_diverge() {
+    let (sources, _, _, analysis) = analyse_source(
+        "module a\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   if n == 0 { 0 } else { apply(f, n - 1) }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &analysis.diagnostics);
+    assert!(
+        codes_of(&analysis.diagnostics).contains(&codes::UNDECLARED_EFFECT),
+        "{text}"
+    );
+    assert!(text.contains("`f` can reach itself"), "{text}");
+    assert!(text.contains("add `Diverge`"), "{text}");
+
+    // Handing a function over without a cycle back to its author stays legal.
+    analyse_ok(
+        "module a\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn double(n: Int) -> Int { n + n }\n\n\
+         fn f(n: Int) -> Int { apply(double, n) }\n",
+    );
+}
+
 #[test]
 fn rows_are_reported_for_inspection() {
     let (_, module, resolutions, analysis) = analyse_source(&with_ledger(
@@ -1120,5 +1179,37 @@ fn rows_are_reported_for_inspection() {
             .performed(def)
             .unwrap()
             .covers(&EffectItem::operation(ledger, "balance"))
+    );
+}
+
+/// A refinement predicate has no signature row to carry an effect, and runs
+/// wherever a value of the refined type is checked. An effectful predicate
+/// used to pass this pass and then need a handler nobody could see in advance.
+#[test]
+fn a_refinement_predicate_may_not_perform_effects() {
+    let (sources, _, _, analysis) = analyse_source(
+        "module a\n\n\
+         effect E { fn ping() -> () }\n\n\
+         fn noisy(n: Int) -> Bool\n\
+         \x20 uses E.ping,\n\
+         {\n\
+         \x20   E.ping()\n\
+         \x20   n > 0\n\
+         }\n\n\
+         type Positive = Int where noisy(value)\n",
+    );
+    let text = rendered(&sources, &analysis.diagnostics);
+    assert!(
+        codes_of(&analysis.diagnostics).contains(&codes::REFINEMENT_EFFECT),
+        "{text}"
+    );
+    assert!(
+        text.contains("a refinement predicate performs `E.ping`"),
+        "{text}"
+    );
+
+    analyse_ok(
+        "module a\n\n\
+         type Positive = Int where value > 0\n",
     );
 }
