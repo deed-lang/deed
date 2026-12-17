@@ -1360,13 +1360,15 @@ impl<'a> Checker<'a> {
             // row, a local bound to a closure, or anything else the type
             // checker gave a function type. Calling it performs what it said it
             // would.
-            DefKind::Param | DefKind::Local => match self.closure_rows.get(&def).cloned() {
-                Some(row) => Some(row),
-                None => {
-                    let row = self.row_from_type(callee.span());
-                    (!row.is_empty()).then_some(row)
+            DefKind::Param | DefKind::Local | DefKind::State => {
+                match self.closure_rows.get(&def).cloned() {
+                    Some(row) => Some(row),
+                    None => {
+                        let row = self.row_from_type(callee.span());
+                        (!row.is_empty()).then_some(row)
+                    }
                 }
-            },
+            }
             _ => None,
         }
     }
