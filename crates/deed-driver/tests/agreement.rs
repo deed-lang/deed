@@ -120,6 +120,12 @@ fn programs() -> Vec<Agreed> {
             expect: 1212,
         },
         Agreed {
+            name: "handler state fields of different types still evaluate in written order",
+            source: "module a\n\neffect E {\n    fn val() -> Int\n}\n\nhandler Mixed implements E {\n    state flag: Bool\n    state n: Int\n\n    fn val() -> Int {\n        if flag {\n            n\n        } else {\n            0\n        }\n    }\n}\n\nfn answer() -> Int {\n    with Mixed { n: 7, flag: true } {\n        E.val()\n    }\n}\n\ntest \"out-of-order mixed state fields\" {\n    assert answer() == 7\n}\n",
+            call: "answer",
+            expect: 7,
+        },
+        Agreed {
             name: "negation and not",
             source: "module a\n\nfn answer() -> Int {\n    if !(0 - 5 > 0) {\n        0 - 7\n    } else {\n        7\n    }\n}\n\ntest \"a negative number is less than zero\" {\n    assert answer() == 0 - 7\n}\n",
             call: "answer",
