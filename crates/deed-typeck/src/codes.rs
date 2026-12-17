@@ -235,6 +235,13 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
 
+/// A record or variant literal that gives the same field twice.
+///
+/// The two values disagree silently: the interpreter keeps the last and the
+/// compiled backend reads the first, and `check_literal_fields` tracked which
+/// fields were seen for the missing-field check without noticing a repeat.
+pub const DUPLICATE_FIELD: &str = "DEED4034";
+
 /// A `let` whose pattern does not always match.
 ///
 /// `let` has no second arm, so a refutable pattern leaves every name it names

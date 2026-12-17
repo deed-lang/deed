@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4034",
+        name: "DUPLICATE_FIELD",
+        text: "A record or variant literal that gives the same field twice.\n\nThe two values disagree silently: the interpreter keeps the last and the\ncompiled backend reads the first, and `check_literal_fields` tracked which\nfields were seen for the missing-field check without noticing a repeat.",
+        example: Some("module a\n\nrecord P { a: Int, b: Int }\n\nfn f() -> P {\n    P { a: 1, a: 2, b: 3 }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4033",
         name: "REFUTABLE_LET",
         text: "A `let` whose pattern does not always match.\n\n`let` has no second arm, so a refutable pattern leaves every name it names\nunbound when the shape does not match, and the failure appears later as a\nname that resolves to nothing at run time. Records have one shape and can\nbe taken apart with `let`; a choice variant, a `Result`, a literal or a\nboolean needs a `match`.",
