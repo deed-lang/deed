@@ -86,7 +86,8 @@ pub struct Target {
     pub host: String,
     /// The port, defaulted from the scheme when the URL left it out.
     pub port: u16,
-    /// Everything from the path onwards, including any query.
+    /// Everything from the path onwards, including any query. A fragment is
+    /// not part of a request and is left out.
     pub path: String,
 }
 
@@ -197,6 +198,14 @@ fn parts(url: &str) -> Result<(String, &str, String), Refused> {
     if authority.is_empty() || authority.contains('@') {
         return Err(Refused::NotAUrl);
     }
+
+    // A fragment identifies a place inside the response and is never sent in
+    // an HTTP request line. Keeping it hands the server `/page#section` as
+    // the target, which is a different path from `/page`.
+    let path = match path.find('#') {
+        Some(at) => path[..at].to_string(),
+        None => path,
+    };
 
     Ok((
         scheme,
@@ -333,6 +342,17 @@ mod tests {
         assert!(matches!(delete, Refused::UnsafeCharacter('\u{7f}')));
         let text = delete.message("http://example.com/a\u{7f}b");
         assert!(text.contains("contains a control character"), "{text}");
+    }
+
+    #[test]
+    fn a_fragment_is_not_part_of_the_request_target() {
+        let reach = granting(&["example.com"]);
+        let target = resolve(&reach, "http://example.com/a?b=1#section").unwrap();
+        assert_eq!(target.path, "/a?b=1");
+        let root = resolve(&reach, "http://example.com#section").unwrap();
+        assert_eq!(root.path, "/");
+        let query_only = resolve(&reach, "http://example.com/?b=1#x").unwrap();
+        assert_eq!(query_only.path, "/?b=1");
     }
 
     #[test]

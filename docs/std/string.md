@@ -117,6 +117,8 @@ pure
 assert index_of("hello world", "world") == 6
 assert index_of("hello world", "hello") == 0
 assert index_of("hello", "z") == 5
+assert index_of("hello", "") == 0
+assert index_of("", "") == 0
 ```
 
 ## `starts_with`
@@ -232,6 +234,8 @@ assert contains("hello world", "world") == true
 assert contains("hello world", "planet") == false
 assert contains("aaa", "aa") == true
 assert contains("", "x") == false
+assert contains("hello", "") == true
+assert contains("", "") == true
 ```
 
 ## `replace`

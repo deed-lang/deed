@@ -234,3 +234,12 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// either work later. See
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
+
+/// A record or variant pattern that names the same field twice.
+///
+/// A pattern is how a value is taken apart, and naming one field twice leaves
+/// two binders or two nested patterns for one field. The interpreter bound
+/// both from the same value and the compiled backend lowered both reads, so
+/// the program had an ambiguous answer the checker never mentioned. Each
+/// field is matched once.
+pub const DUPLICATE_PATTERN_FIELD: &str = "DEED4041";
