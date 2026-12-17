@@ -290,6 +290,39 @@ fn renaming_the_binding_fixes_it() {
     ));
 }
 
+/// An `if` with no `else` yields `()` when the condition is false. A function
+/// returning `Int` whose tail was `if b { 1 }` passed check and returned `()`
+/// under the interpreter; the compiled module failed validation.
+#[test]
+fn an_if_without_else_cannot_be_the_int_tail_of_a_function() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f(b: Bool) -> Int {\n\
+         \x20   if b { 1 }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `Int`"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         fn f(b: Bool) -> () {\n\
+         \x20   if b { () }\n\
+         }\n",
+    );
+    check_ok(
+        "module a\n\n\
+         fn f(b: Bool) -> Int {\n\
+         \x20   if b { return 1 }\n\
+         \x20   return 0\n\
+         }\n",
+    );
+}
+
 /// `old` and `unchanged` only mean something inside a contract clause. The
 /// checker accepted them in a body and the interpreter stopped with a
 /// "not runnable" hole.

@@ -3033,8 +3033,18 @@ impl<'a> Checker<'a> {
                 } else {
                     outer.clone()
                 };
-                if wanted.is_none() {
-                    self.assign(&then_ty, &Ty::Unit, None, then_branch.span, None);
+                // An `if` with no `else` produces `()` when the condition is
+                // false, whatever its then-branch produces. Checking the
+                // then-branch against what was wanted was not enough: a body
+                // whose tail was `if b { 1 }` in a function returning `Int`
+                // passed and returned `()` when `b` was false.
+                match &wanted {
+                    Some((expected, because)) => {
+                        self.assign(&Ty::Unit, expected, None, then_branch.span, because.clone());
+                    }
+                    None => {
+                        self.assign(&then_ty, &Ty::Unit, None, then_branch.span, None);
+                    }
                 }
                 Ty::Unit
             }
