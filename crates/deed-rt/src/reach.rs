@@ -116,6 +116,8 @@ pub enum Refused {
     NotAPort(String),
     /// A well formed URL pointing somewhere this capability does not reach.
     NotGranted(String),
+    /// A space or control character that would break the HTTP request line.
+    UnsafeCharacter(char),
 }
 
 impl Refused {
@@ -146,6 +148,12 @@ impl Refused {
                 "`{host}` is not one of the hosts this `Net` reaches, and there is no way to \
                  widen one"
             ),
+            Refused::UnsafeCharacter(bad) if *bad == ' ' => format!(
+                "`{subject}` contains a space, and a URL in an HTTP request line cannot hold one"
+            ),
+            Refused::UnsafeCharacter(_) => format!(
+                "`{subject}` contains a control character, which cannot appear in an HTTP request"
+            ),
         }
     }
 }
@@ -158,6 +166,14 @@ impl Refused {
 fn parts(url: &str) -> Result<(String, &str, String), Refused> {
     if url.is_empty() {
         return Err(Refused::Empty);
+    }
+
+    // The path is written into the request line byte for byte. A carriage
+    // return, line feed or space in it would end the request line early and
+    // let the rest read as headers or another request, so it is refused here
+    // rather than escaped or dropped silently.
+    if let Some(bad) = url.chars().find(|c| *c <= ' ' || *c == '\u{7f}') {
+        return Err(Refused::UnsafeCharacter(bad));
     }
 
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -302,6 +318,30 @@ mod tests {
         assert_eq!(target.host, "example.com");
         assert_eq!(target.port, 80);
         assert_eq!(target.path, "/a?b=1");
+    }
+
+    #[test]
+    fn spaces_and_control_characters_in_a_url_are_refused() {
+        let reach = granting(&["example.com"]);
+        let space = resolve(&reach, "http://example.com/a b").unwrap_err();
+        assert!(matches!(space, Refused::UnsafeCharacter(' ')));
+        let text = space.message("http://example.com/a b");
+        assert!(text.contains("contains a space"), "{text}");
+
+        let control = resolve(&reach, "http://example.com/a\r\nHost: evil").unwrap_err();
+        assert!(matches!(control, Refused::UnsafeCharacter('\r')));
+        let text = control.message("http://example.com/a\r\nHost: evil");
+        assert!(text.contains("contains a control character"), "{text}");
+
+        let tab = resolve(&reach, "http://example.com/a\tb").unwrap_err();
+        assert!(matches!(tab, Refused::UnsafeCharacter('\t')));
+        let text = tab.message("http://example.com/a\tb");
+        assert!(text.contains("contains a control character"), "{text}");
+
+        let delete = resolve(&reach, "http://example.com/a\u{7f}b").unwrap_err();
+        assert!(matches!(delete, Refused::UnsafeCharacter('\u{7f}')));
+        let text = delete.message("http://example.com/a\u{7f}b");
+        assert!(text.contains("contains a control character"), "{text}");
     }
 
     #[test]
