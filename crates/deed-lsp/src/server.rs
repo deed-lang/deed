@@ -135,6 +135,13 @@ impl Server {
 
         match method {
             "initialize" => {
+                if self.initialized {
+                    return error(
+                        id,
+                        INVALID_REQUEST,
+                        "the server has already been initialized",
+                    );
+                }
                 self.initialized = true;
                 self.workspace = Workspace::from_initialize(message);
                 result(id, initialize_result())
