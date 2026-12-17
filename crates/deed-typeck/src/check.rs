@@ -4911,7 +4911,7 @@ impl<'a> Checker<'a> {
                             catch_all = true;
                         }
                     }
-                    Pattern::Bool { value, .. } if matches!(scrutinee, Ty::Bool) => {
+                    Pattern::Bool { value, .. } => {
                         booleans.insert(*value);
                     }
                     Pattern::Error(_) => saw_error = true,
