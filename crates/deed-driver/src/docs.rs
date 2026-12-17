@@ -232,6 +232,7 @@ fn line_end(text: &str, offset: usize) -> usize {
 /// The `//` block a file opens with, before the first blank-line-separated
 /// gap that is followed by something other than a comment.
 pub fn file_header_comment(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_end();
@@ -256,7 +257,7 @@ pub fn file_header_comment(text: &str) -> String {
 
 /// The `//` block immediately above a declaration, with no blank line between.
 pub fn comment_block_before(text: &str, span: Span) -> String {
-    let before = &text[..span.start as usize];
+    let before = text[..span.start as usize].trim_start_matches('\u{feff}');
     let mut lines: Vec<&str> = before.lines().collect();
     // When the declaration is indented, the slice ends in the whitespace on
     // its own line. That is not a blank line separating a comment; drop it so
@@ -309,8 +310,26 @@ fn example_lines(text: &str, mentions: &[Span]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::comment_block_before;
+    use super::{comment_block_before, file_header_comment};
     use deed_diagnostics::Span;
+
+    #[test]
+    fn a_header_after_a_bom_is_found() {
+        assert_eq!(
+            file_header_comment("\u{feff}// Header\nmodule a\n"),
+            "Header"
+        );
+    }
+
+    #[test]
+    fn a_comment_block_after_a_bom_is_found() {
+        let text = "\u{feff}// Doc\nmodule a\n";
+        let start = text.find("module").expect("module keyword") as u32;
+        assert_eq!(
+            comment_block_before(text, Span::new(start, start + 6)),
+            "Doc"
+        );
+    }
 
     fn docs_above(text: &str, at: usize) -> String {
         comment_block_before(text, Span::new(at as u32, (at + 1) as u32))
