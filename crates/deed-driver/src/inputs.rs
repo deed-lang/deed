@@ -65,11 +65,12 @@ where
         }
     }
 
-    // Pop each queue entry once. Each source may append its own imports;
-    // missing sources simply append nothing and therefore cannot make a
-    // no-progress round spin forever.
+    // Pop each queue entry once. Mark the requested name before asking for it:
+    // a source whose own `module` line names something else must not cause its
+    // importer to ask for the same missing module again on every turn, and a
+    // missing module imported twice should still be asked for once.
     while let Some(module) = wanted.pop_front() {
-        if have.contains(&module) {
+        if !have.insert(module.clone()) {
             continue;
         }
 
@@ -138,5 +139,39 @@ mod tests {
 
         assert_eq!(asked, 1);
         assert!(extras.is_empty());
+    }
+
+    #[test]
+    fn a_missing_source_imported_twice_is_asked_for_once() {
+        let mut asked = 0;
+        let (extras, _) =
+            resolve_inputs(["module a\nuse missing.{one}\nuse missing.{two}\n"], |_| {
+                asked += 1;
+                None
+            });
+
+        assert_eq!(asked, 1);
+        assert!(extras.is_empty());
+    }
+
+    /// A file found for `b` whose own `module` line says `c` and which imports
+    /// `b` used to requeue `b` forever: `have` only gained `c`, so the next
+    /// turn called `find("b")` again and again.
+    #[test]
+    fn a_source_declaring_another_module_does_not_spin_forever() {
+        let mut asked: Vec<String> = Vec::new();
+        let (extras, _) = resolve_inputs(["module a\nuse b.{x}\n"], |module| {
+            asked.push(module.to_string());
+            match module {
+                "b" => Some((
+                    "b.deed".to_string(),
+                    "module c\nuse b.{x}\nfn y() -> Int { 1 }\n".to_string(),
+                )),
+                _ => None,
+            }
+        });
+
+        assert_eq!(asked, ["b"], "the requested name is asked for once");
+        assert_eq!(extras.len(), 1);
     }
 }

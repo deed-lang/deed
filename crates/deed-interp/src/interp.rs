@@ -2696,7 +2696,14 @@ impl<'a> Interp<'a> {
             .and_then(|()| self.eval(body));
         self.frames.pop();
         self.current = caller;
-        result
+        // A `return` inside the closure returns from the closure, not from
+        // whichever function happens to be evaluating the call. Letting the
+        // signal escape turned `let y = g(); y + 100` into the outer function
+        // returning the closure's value, which a compiled build did not do.
+        match result {
+            Ok(value) | Err(Signal::Return(value)) => Ok(value),
+            Err(other) => Err(other),
+        }
     }
 
     fn call(
@@ -3548,17 +3555,50 @@ impl<'a> Interp<'a> {
                 },
                 None => false,
             },
-            Pattern::Record { path, .. } => match (path.last(), value) {
-                (Some(last), Value::Variant(variant)) => self
-                    .resolutions()
-                    .resolution(last.span)
-                    .and_then(|def| self.variant_id(def))
-                    .is_some_and(|id| variant_is(variant, &id)),
-                _ => false,
-            },
-            Pattern::Tuple { path, .. } => match value {
-                Value::Result { ok, .. } => match self.builtin_name(path) {
-                    Some(name) => (name == "ok") == *ok,
+            Pattern::Record { path, fields, .. } => {
+                let Some(last) = path.last() else {
+                    return false;
+                };
+                let Some(def) = self.resolutions().resolution(last.span) else {
+                    return false;
+                };
+                if let Some(id) = self.variant_id(def) {
+                    let Value::Variant(variant) = value else {
+                        return false;
+                    };
+                    if !variant_is(variant, &id) {
+                        return false;
+                    }
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        variant
+                            .fields
+                            .get(&field.name.name)
+                            .is_some_and(|held| self.matches(held, pattern))
+                    });
+                }
+                if self.kind_of(def) == DefKind::Record || self.imported_record(def) {
+                    let Value::Record(held) = value else {
+                        return false;
+                    };
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        held.get(&field.name.name)
+                            .is_some_and(|inner| self.matches(inner, pattern))
+                    });
+                }
+                false
+            }
+            Pattern::Tuple { path, elements, .. } => match value {
+                Value::Result { ok, value: inner } => match self.builtin_name(path) {
+                    Some(name) => {
+                        (name == "ok") == *ok
+                            && elements.iter().all(|element| self.matches(inner, element))
+                    }
                     None => false,
                 },
                 _ => false,
