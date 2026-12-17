@@ -2696,7 +2696,14 @@ impl<'a> Interp<'a> {
             .and_then(|()| self.eval(body));
         self.frames.pop();
         self.current = caller;
-        result
+        // A `return` inside the closure returns from the closure, not from
+        // whichever function happens to be evaluating the call. Letting the
+        // signal escape turned `let y = g(); y + 100` into the outer function
+        // returning the closure's value, which a compiled build did not do.
+        match result {
+            Ok(value) | Err(Signal::Return(value)) => Ok(value),
+            Err(other) => Err(other),
+        }
     }
 
     fn call(
@@ -2768,7 +2775,8 @@ impl<'a> Interp<'a> {
                 .map(|param| resolutions.resolution(param.name.span))
                 .collect(),
             promise: self.promise_of(function).map(Rc::new),
-            captures: !function.contract.ensures.is_empty(),
+            captures: !function.contract.ensures.is_empty()
+                || function.contract.requires.iter().any(mentions_entry_state),
         });
 
         let current = self.current;
@@ -2953,10 +2961,32 @@ impl<'a> Interp<'a> {
         call_file: FileId,
         captures: bool,
     ) -> Eval<Value> {
+        // Capture before the preconditions as well as before the body. A
+        // `where` clause may read `old(...)` or `unchanged(...)` too, and
+        // those read what the call recorded on entry; evaluating the clause
+        // first found no recording and failed (or answered false) in a program
+        // the checker accepted.
+        if captures {
+            self.in_a_contract(|me| {
+                me.capture_entry_state(&function.contract.requires, &function.contract.ensures)
+            })?;
+        }
+
         // Preconditions first. A failure here is the caller's fault, so the
         // diagnostic points at the call and only mentions the clause.
+        let mut failed = None;
         for requirement in &function.contract.requires {
-            if !self.in_a_contract(|me| me.condition(requirement))? {
+            let held = match self.in_a_contract(|me| me.condition(requirement)) {
+                Ok(value) => value,
+                Err(signal) => {
+                    if captures {
+                        self.olds.pop();
+                        self.entry_states.pop();
+                    }
+                    return Err(signal);
+                }
+            };
+            if !held {
                 let name = function.sig.name.name.clone();
                 let diagnostic = Diagnostic::error(
                     codes::PRECONDITION_FAILED,
@@ -2978,12 +3008,16 @@ impl<'a> Interp<'a> {
                     requirement.span(),
                     "the clause that failed",
                 );
-                return Err(self.fail(diagnostic));
+                failed = Some(self.fail(diagnostic));
+                break;
             }
         }
-
-        if captures {
-            self.in_a_contract(|me| me.capture_entry_state(&function.contract.ensures))?;
+        if let Some(signal) = failed {
+            if captures {
+                self.olds.pop();
+                self.entry_states.pop();
+            }
+            return Err(signal);
         }
 
         let outcome = self.eval_block(&function.body);
@@ -3010,11 +3044,14 @@ impl<'a> Interp<'a> {
         Ok(value)
     }
 
-    /// Evaluates every `old(...)` and snapshots handler state, before the body
-    /// gets a chance to change anything.
-    fn capture_entry_state(&mut self, ensures: &'a [Ensures]) -> Eval<()> {
+    /// Evaluates every `old(...)` and snapshots handler state, before the
+    /// preconditions and body get a chance to change anything.
+    fn capture_entry_state(&mut self, requires: &'a [Expr], ensures: &'a [Ensures]) -> Eval<()> {
         let mut olds = HashMap::new();
         let mut targets = Vec::new();
+        for clause in requires {
+            collect_olds(clause, &mut targets);
+        }
         for obligation in ensures {
             collect_olds(&obligation.condition, &mut targets);
         }
@@ -3548,17 +3585,50 @@ impl<'a> Interp<'a> {
                 },
                 None => false,
             },
-            Pattern::Record { path, .. } => match (path.last(), value) {
-                (Some(last), Value::Variant(variant)) => self
-                    .resolutions()
-                    .resolution(last.span)
-                    .and_then(|def| self.variant_id(def))
-                    .is_some_and(|id| variant_is(variant, &id)),
-                _ => false,
-            },
-            Pattern::Tuple { path, .. } => match value {
-                Value::Result { ok, .. } => match self.builtin_name(path) {
-                    Some(name) => (name == "ok") == *ok,
+            Pattern::Record { path, fields, .. } => {
+                let Some(last) = path.last() else {
+                    return false;
+                };
+                let Some(def) = self.resolutions().resolution(last.span) else {
+                    return false;
+                };
+                if let Some(id) = self.variant_id(def) {
+                    let Value::Variant(variant) = value else {
+                        return false;
+                    };
+                    if !variant_is(variant, &id) {
+                        return false;
+                    }
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        variant
+                            .fields
+                            .get(&field.name.name)
+                            .is_some_and(|held| self.matches(held, pattern))
+                    });
+                }
+                if self.kind_of(def) == DefKind::Record || self.imported_record(def) {
+                    let Value::Record(held) = value else {
+                        return false;
+                    };
+                    return fields.iter().all(|field| {
+                        let Some(pattern) = &field.pattern else {
+                            return true;
+                        };
+                        held.get(&field.name.name)
+                            .is_some_and(|inner| self.matches(inner, pattern))
+                    });
+                }
+                false
+            }
+            Pattern::Tuple { path, elements, .. } => match value {
+                Value::Result { ok, value: inner } => match self.builtin_name(path) {
+                    Some(name) => {
+                        (name == "ok") == *ok
+                            && elements.iter().all(|element| self.matches(inner, element))
+                    }
                     None => false,
                 },
                 _ => false,
@@ -3663,6 +3733,16 @@ fn collect_olds<'a>(expr: &'a Expr, out: &mut Vec<(Span, &'a Expr)>) {
     for child in next {
         collect_olds(child, out);
     }
+}
+
+/// Whether an expression reads what entering a call recorded.
+fn mentions_entry_state(expr: &Expr) -> bool {
+    if matches!(expr, Expr::Old { .. } | Expr::Unchanged { .. }) {
+        return true;
+    }
+    let mut next = Vec::new();
+    children(expr, &mut next);
+    next.into_iter().any(mentions_entry_state)
 }
 
 #[cfg(test)]

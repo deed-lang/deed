@@ -150,6 +150,41 @@ fn aggregate(program: &Program, id: LayoutId, at: &Where<'_>) -> Option<Vec<Ins>
 
     let mut body = opened();
 
+    // A `Result` is not an ordinary choice to the interpreter: it holds a
+    // boolean `ok` flag followed by the payload, with no variant name, field
+    // count or field name absorbed. Hashing it as a choice here made
+    // `hash(ok(1))` differ between the two engines even though `ok` and `err`
+    // compare the same in both.
+    if held.name.starts_with("Result<") {
+        for (index, variant) in held.variants.iter().enumerate() {
+            let flag = i64::from(variant.name == "ok");
+            let mut arm = absorb(vec![Ins::I64Const(flag)]);
+            if let Some(field) = variant.fields.first() {
+                arm.extend(absorb_value(
+                    vec![
+                        Ins::LocalGet(AT),
+                        Ins::I64Load(layout::field_offset(tagged, 0)),
+                    ],
+                    &field.ty,
+                    at,
+                )?);
+            }
+            body.extend([
+                Ins::LocalGet(AT),
+                Ins::I64Load(0),
+                Ins::I64Const(index as i64),
+                Ins::I64Eq,
+            ]);
+            body.push(Ins::If {
+                result: None,
+                then: arm,
+                otherwise: Vec::new(),
+            });
+        }
+        body.extend([Ins::LocalGet(H), Ins::Return]);
+        return Some(body);
+    }
+
     for (index, variant) in held.variants.iter().enumerate() {
         // A choice's variant carries its name into the hash and a record's
         // does not, because the interpreter holds a variant with a name and

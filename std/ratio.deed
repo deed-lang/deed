@@ -269,19 +269,51 @@ fn truncated(value: Ratio) -> Int {
     value.top / value.bottom
 }
 
+// `value` rounded to the nearest whole number, half away from zero.
+//
+// Quotient and remainder rather than `top * 2` or `bottom * 2`: doubling a
+// valid numerator near `Int.max` or `Int.min` overflows even when the rounded
+// answer itself fits comfortably.
+fn rounded_whole(value: Ratio) -> Int {
+    let quotient = value.top / value.bottom
+    let remainder = value.top % value.bottom
+
+    if remainder == 0 {
+        quotient
+    } else if remainder > 0 {
+        if remainder >= value.bottom - remainder {
+            quotient + 1
+        } else {
+            quotient
+        }
+    } else if 0 - remainder >= value.bottom + remainder {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
 // `value` multiplied by `factor`, rounded half away from zero.
 //
 // The one place a rounding policy is chosen, and it is chosen here rather than
 // inside `text` so that a caller who wants a different one can build on this
 // instead of reimplementing the ratio.
 fn scaled(value: Ratio, factor: Int) -> Int {
-    let doubled = value.top * factor * 2
-    let divisor = value.bottom * 2
-
-    if doubled < 0 {
-        (doubled - value.bottom) / divisor
+    if factor == 1 {
+        rounded_whole(value)
+    } else if factor == 0 {
+        0
+    } else if factor == 0 - 1 {
+        0 - rounded_whole(value)
     } else {
-        (doubled + value.bottom) / divisor
+        let doubled = value.top * factor * 2
+        let divisor = value.bottom * 2
+
+        if doubled < 0 {
+            (doubled - value.bottom) / divisor
+        } else {
+            (doubled + value.bottom) / divisor
+        }
     }
 }
 
@@ -332,20 +364,20 @@ fn text(value: Ratio, digits: Int) -> String {
     } else {
         digits
     }
-    let scale = power_of_ten(places)
-    let units = scaled(value, scale)
-    let sign = if units < 0 {
-        "-"
-    } else {
-        ""
-    }
-    let size = absolute(units)
-    let whole_part = size / scale
-    let rest = size % scale
-
     if places == 0 {
-        join([sign, to_string(whole_part)], "")
+        to_string(scaled(value, 1))
     } else {
+        let scale = power_of_ten(places)
+        let units = scaled(value, scale)
+        let sign = if units < 0 {
+            "-"
+        } else {
+            ""
+        }
+        let size = absolute(units)
+        let whole_part = size / scale
+        let rest = size % scale
+
         join([sign, to_string(whole_part), ".", zero_padded(to_string(rest), places)], "")
     }
 }
@@ -529,4 +561,14 @@ test "zero and sign read the way they are written" {
     assert absolute(0 - 7) == 7
     assert absolute(7) == 7
     assert absolute(0) == 0
+}
+
+test "a large whole number renders without doubling past Int" {
+    assert text(whole(4611686018427387904), 0) == "4611686018427387904"
+    assert text(whole(Int.max), 0) == "9223372036854775807"
+    assert text(whole(Int.min), 0) == "-9223372036854775808"
+    assert text(whole(0 - 4611686018427387904), 0) == "-4611686018427387904"
+    assert scaled(whole(Int.max), 1) == Int.max
+    assert rounded_whole(whole(Int.max)) == Int.max
+    assert rounded_whole(whole(Int.min)) == Int.min
 }
