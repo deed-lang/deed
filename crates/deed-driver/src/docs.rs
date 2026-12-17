@@ -257,22 +257,27 @@ pub fn file_header_comment(text: &str) -> String {
 
 /// The `//` block immediately above a declaration, with no blank line between.
 pub fn comment_block_before(text: &str, span: Span) -> String {
-    let mut found = Vec::new();
-    let mut in_block = false;
+    let before = text[..span.start as usize].trim_start_matches('\u{feff}');
+    let mut lines: Vec<&str> = before.lines().collect();
+    // When the declaration is indented, the slice ends in the whitespace on
+    // its own line. That is not a blank line separating a comment; drop it so
+    // the first real line examined is the one above the declaration. A slice
+    // ending in a newline keeps its blank line, which is a real separator.
+    if !before.ends_with('\n') && lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
 
-    for line in text[..span.start as usize].lines().rev() {
-        let line = line.trim_start_matches('\u{feff}');
+    let mut found = Vec::new();
+    for line in lines.into_iter().rev() {
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
-            if in_block {
-                break;
-            }
-            continue;
+            // A blank line ends the block: a comment on the far side of it is
+            // not attached to this declaration.
+            break;
         }
         let Some(comment) = trimmed.trim_start().strip_prefix("//") else {
             break;
         };
-        in_block = true;
         found.push(comment.strip_prefix(' ').unwrap_or(comment).to_string());
     }
 
@@ -324,5 +329,37 @@ mod tests {
             comment_block_before(text, Span::new(start, start + 6)),
             "Doc"
         );
+    }
+
+    fn docs_above(text: &str, at: usize) -> String {
+        comment_block_before(text, Span::new(at as u32, (at + 1) as u32))
+    }
+
+    #[test]
+    fn a_comment_immediately_above_a_declaration_is_its_description() {
+        let text = "// first line\n// second line\nfn f() {}\n";
+        let at = text.find("fn").unwrap();
+        assert_eq!(docs_above(text, at), "first line\nsecond line");
+    }
+
+    #[test]
+    fn an_indented_declaration_keeps_its_description() {
+        let text = "    // inner\n    fn f() {}\n";
+        let at = text.find("fn").unwrap();
+        assert_eq!(docs_above(text, at), "inner");
+    }
+
+    #[test]
+    fn a_blank_line_between_a_comment_and_a_declaration_breaks_the_attachment() {
+        let text = "// stray comment\n\nfn f() {}\n";
+        let at = text.find("fn").unwrap();
+        assert_eq!(docs_above(text, at), "");
+    }
+
+    #[test]
+    fn a_blank_line_after_an_indented_comment_also_breaks_the_attachment() {
+        let text = "    // stray comment\n\n    fn f() {}\n";
+        let at = text.find("fn").unwrap();
+        assert_eq!(docs_above(text, at), "");
     }
 }

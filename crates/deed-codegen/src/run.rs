@@ -437,6 +437,42 @@ impl Linked<'_> {
             other => other,
         }
     }
+
+    /// Calls an export and returns the module's memory alongside its answer.
+    ///
+    /// An aggregate answer is an address in that memory, so a caller that
+    /// wants to read a record or a `Result` the export returned needs the
+    /// memory as well as the word. The CLI uses this to tell an `ok` entry
+    /// point from an `err` one.
+    pub fn call_within_with_memory(
+        &self,
+        name: &str,
+        args: &[Value],
+        budget: u64,
+    ) -> Result<(Option<Value>, Vec<u8>), Trap> {
+        if let Err(crate::validate::Invalid(reason)) = crate::validate::validate(self.module) {
+            return Err(Trap::Invalid(reason));
+        }
+        let index = self
+            .module
+            .exports
+            .iter()
+            .find(|(exported, _)| exported == name)
+            .map(|(_, index)| *index)
+            .ok_or_else(|| Trap::Unimplemented(format!("no export named {name}")))?;
+        let mut run = Run {
+            module: self.module,
+            fuel: budget,
+            memory: memory_of(self.module),
+            host: Some(self.host),
+        };
+        let outcome = match run.call(index, args) {
+            Err(Trap::Unreachable) => Err(run.why(None).unwrap_or(Trap::Unreachable)),
+            other => other,
+        };
+        let value = outcome?;
+        Ok((value, run.memory))
+    }
 }
 
 /// Calls an exported function.
