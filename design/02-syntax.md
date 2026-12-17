@@ -323,7 +323,7 @@ one from, which is the shape `std/hashmap`'s own `empty` already has.
 Exact fractions are there too, and they are a library rather than a number type on purpose.
 `std/ratio` has `euclid_steps`, `absolute`, `greatest_common_divisor`, `simplified`, `ratio`,
 `whole`, `zero`, `is_zero`, `is_negative`, `negated`, `added`, `subtracted`, `multiplied`,
-`divided`, `is_below`, `is_above`, `smaller`, `larger`, `truncated`, `scaled`,
+`divided`, `is_below`, `is_above`, `smaller`, `larger`, `truncated`, `rounded_whole`, `scaled`,
 `power_of_ten`, `zero_padded`, `text`, `percent_text`, `value_or`, `reason_or`, `percent_or`
 and `percent_reason_or`. [fractional-values.md](fractional-values.md) refused every
 fractional number type and said the first real need would be a report that wants exact ratios
