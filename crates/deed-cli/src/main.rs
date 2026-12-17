@@ -2724,8 +2724,14 @@ fn retrieve(module: &deed_driver::FetchedModule) -> Result<PathBuf, String> {
 /// the thing that makes people vendor instead. The hash is checked either way,
 /// so a local file is not a way around the check.
 fn read_location(url: &str) -> Result<Vec<u8>, String> {
-    if let Some(rest) = url.strip_prefix("file://") {
-        return std::fs::read(rest).map_err(|why| format!("`{url}` could not be read: {why}"));
+    if url.starts_with("file://") {
+        // A file URL is a URI, not a path with a prefix cut off. Cutting it
+        // left `/C:/...` on Windows, kept `%20` escapes literal, and treated
+        // `file://host/path` as a relative path. Reuse the language server's
+        // one file-URI decoder rather than write a second one.
+        let path = deed_lsp::uri::to_path(url)
+            .ok_or_else(|| format!("`{url}` is not a local file URL"))?;
+        return std::fs::read(&path).map_err(|why| format!("`{url}` could not be read: {why}"));
     }
     if !url.contains("://") {
         return std::fs::read(url).map_err(|why| format!("`{url}` could not be read: {why}"));
