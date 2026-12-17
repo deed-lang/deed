@@ -496,4 +496,14 @@ mod large_number_tests {
         assert_eq!(parse("42").unwrap().to_text(), "42");
         assert_eq!(parse("-7").unwrap().to_text(), "-7");
     }
+
+    #[test]
+    fn fractional_and_boundary_numbers_keep_their_text() {
+        assert_eq!(parse("0.5").unwrap().to_text(), "0.5");
+        assert_eq!(parse("-0.5").unwrap().to_text(), "-0.5");
+        assert_eq!(
+            parse("-9223372036854775808").unwrap().to_text(),
+            "-9223372036854775808"
+        );
+    }
 }
