@@ -857,7 +857,25 @@ impl<'a> Parser<'a> {
     /// expression position and with them the `f<a>(b)` versus `f < a > (b)`
     /// ambiguity that costs other parsers a real amount of lookahead.
     fn parse_type_params(&mut self) -> Vec<Ident> {
-        self.parse_declaration_params().0
+        let (generics, rows) = self.parse_declaration_params();
+        for row in rows {
+            self.emit(
+                Diagnostic::error(
+                    codes::UNEXPECTED_TOKEN,
+                    self.file,
+                    row.span,
+                    format!(
+                        "`{}` is a row variable, and a type declaration cannot take one",
+                        row.name
+                    ),
+                )
+                .with_primary_label("row variables are only allowed on functions and effects")
+                .with_note(
+                    "a row variable stands for the effects of a callback, and a record, choice or alias has none to describe",
+                ),
+            );
+        }
+        generics
     }
 
     /// The same list, which may also hold row variables written `uses r`.
