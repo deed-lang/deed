@@ -297,6 +297,48 @@ fn a_catch_all_over_an_imported_choice_is_refused_too() {
 }
 
 #[test]
+fn an_imported_choice_variant_with_fields_needs_an_irrefutable_pattern() {
+    let library = "module other\n\nchoice Tone {\n    Plain,\n    Loud { volume: Int },\n}\n";
+
+    let (sources, checked) = check(&[
+        "module a\n\nuse other.{Tone, Plain, Loud}\n\nfn f(t: Tone) -> Int {\n  match t {\n    Loud { volume } => volume,\n    Plain => 0,\n  }\n}\n",
+        library,
+    ]);
+    assert!(
+        checked.diagnostics.is_empty(),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check(&[
+        "module a\n\nuse other.{Tone, Plain, Loud}\n\nfn f(t: Tone) -> Int {\n  match t {\n    Loud { volume: 5 } => 5,\n    Plain => 0,\n  }\n}\n",
+        library,
+    ]);
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::NON_EXHAUSTIVE_MATCH),
+        "{text}"
+    );
+    assert!(text.contains("Loud"), "{text}");
+
+    let (sources, checked) = check(&[
+        "module a\n\nuse other.{Tone, Plain, Loud}\n\nfn f(t: Tone) -> Int {\n  match t {\n    Loud(volume) => volume,\n    Plain => 0,\n  }\n}\n",
+        library,
+    ]);
+    let codes = codes_of(&checked.diagnostics);
+    assert!(
+        codes.contains(&deed_typeck::codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+    assert!(
+        !codes.contains(&deed_typeck::codes::NON_EXHAUSTIVE_MATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+}
+
+#[test]
 fn a_record_from_another_module_can_be_built_and_is_checked() {
     let (sources, checked) = check(&[
         "module a\n\nuse other.{Thing}\n\nfn f() -> Thing { Thing { n: 1 } }\n",

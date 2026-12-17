@@ -274,3 +274,21 @@ pub const EMPTY_INTERFACE: &str = "DEED2026";
 /// is a rewrite of the line rather than an edit to it, and taking `state.` off
 /// would be wrong for anybody who bound a record to that name.
 pub const FIELD_ASSIGNMENT: &str = "DEED2027";
+
+/// A handler that writes a second `finally` block.
+///
+/// A handler has at most one cleanup block. The parser stored the latest
+/// block seen in a single `Option`, so a second one silently replaced the
+/// first: the cleanup the author wrote was accepted, checked nowhere, and
+/// never ran. Both blocks are still parsed so the reader sees whether either
+/// had its own syntax mistakes; the first is kept for the tree.
+pub const DUPLICATE_FINALLY: &str = "DEED2029";
+
+/// Syntax nested past the parser's depth limit.
+///
+/// The parser and every pass after it walk the tree recursively, so a file
+/// with thousands of nested parentheses, a very long chain of binary
+/// operators, or deeply nested generic arguments used to overflow the host
+/// stack and kill `deed check` rather than producing a diagnostic. The parser
+/// stops at a fixed depth and reports this instead.
+pub const TOO_DEEPLY_NESTED: &str = "DEED2028";

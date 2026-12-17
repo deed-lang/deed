@@ -352,6 +352,21 @@ fn a_call_through_a_field_still_charges_the_receiver_expression() {
     .says("`f` performs `Audit.append`");
 }
 
+#[test]
+fn calling_a_function_held_in_handler_state_charges_its_row() {
+    message_checked(
+        "module a\n\n\
+         effect Ping { fn ping() -> () }\n\n\
+         effect Run { fn go() -> () }\n\n\
+         handler H implements Run {\n\
+         \x20 state task: Fn() uses Ping.ping -> ()\n\
+         \x20 fn go() -> () { task() }\n\
+         }\n",
+    )
+    .under(codes::UNDECLARED_EFFECT)
+    .says("`go` performs `Ping.ping`");
+}
+
 // -- helpers -----------------------------------------------------------------
 
 fn universe_of(modules: &[&str]) -> Universe {
