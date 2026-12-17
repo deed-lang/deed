@@ -547,8 +547,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED4006",
         name: "NON_EXHAUSTIVE_MATCH",
         text: "A `match` that does not cover every variant.",
-        example: Some("module a\n\nchoice E { A, B, C }\n\nfn f(e: E) -> Int {\n  match e {\n    A => 1,\n  }\n}\n"),
-        example_source: Some("crates/deed-typeck/tests/checking.rs"),
+        example: Some("module a\n\nchoice C { One { n: Int }, Two }\n\nfn f(c: C) -> Int {\n    match c {\n        One { n: 5 } => 5,\n        Two => 0,\n    }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
     },
     Page {
         code: "DEED4007",
