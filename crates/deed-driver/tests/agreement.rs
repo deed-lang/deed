@@ -109,6 +109,22 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1,
         },
+        // A literal's fields and a handler's initial state are evaluated in
+        // the order they are written, even though the layout stores them in
+        // declaration order. The backend used to lower field expressions in
+        // declaration order, so an effect in one field saw the other first.
+        Agreed {
+            name: "literal fields and handler state evaluate as written",
+            source: "module a\n\neffect Log {\n    fn mark(n: Int) -> Int\n    fn order() -> Int\n}\n\nhandler Trace implements Log {\n    state seen: Int\n\n    fn mark(n) -> Int {\n        seen = seen * 10 + n\n        n\n    }\n\n    fn order() -> Int { seen }\n}\n\neffect E {\n    fn val() -> Int\n}\n\nhandler H implements E {\n    state a: Int\n    state b: Int\n\n    fn val() -> Int { a * 10 + b }\n}\n\nrecord P {\n    a: Int,\n    b: Int,\n}\n\nfn record_order() -> Int {\n    with Trace { seen: 0 } {\n        let p = P { b: Log.mark(1), a: Log.mark(2) }\n        let _unused = p.a + p.b\n        Log.order()\n    }\n}\n\nfn handler_order() -> Int {\n    with Trace { seen: 0 } {\n        let _r = with H { b: Log.mark(1), a: Log.mark(2) } { E.val() }\n        Log.order()\n    }\n}\n\nfn answer() -> Int { record_order() * 100 + handler_order() }\n\ntest \"fields run in written order\" {\n    assert record_order() == 12\n    assert handler_order() == 12\n}\n",
+            call: "answer",
+            expect: 1212,
+        },
+        Agreed {
+            name: "handler state fields of different types still evaluate in written order",
+            source: "module a\n\neffect E {\n    fn val() -> Int\n}\n\nhandler Mixed implements E {\n    state flag: Bool\n    state n: Int\n\n    fn val() -> Int {\n        if flag {\n            n\n        } else {\n            0\n        }\n    }\n}\n\nfn answer() -> Int {\n    with Mixed { n: 7, flag: true } {\n        E.val()\n    }\n}\n\ntest \"out-of-order mixed state fields\" {\n    assert answer() == 7\n}\n",
+            call: "answer",
+            expect: 7,
+        },
         // Both engines promise short-circuit `&&` and `||`. The backend used
         // to emit a plain bitwise operator over both sides, so the right side
         // ran even when the left had already decided the answer.

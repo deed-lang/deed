@@ -3081,13 +3081,87 @@ impl Lowering<'_> {
                 // Written in whatever order somebody typed, stored in the
                 // order the layout declared, because a field's place is a
                 // property of the type rather than of one literal.
-                let declared: Vec<String> = self.layout(layout).variants[variant]
+                let declared: Vec<(String, Ty)> = self.layout(layout).variants[variant]
                     .fields
                     .iter()
-                    .map(|field| field.name.clone())
+                    .map(|field| (field.name.clone(), field.ty.clone()))
                     .collect();
+                let written_in_order = fields
+                    .iter()
+                    .map(|given| given.name.name.as_str())
+                    .eq(declared.iter().map(|(name, _)| name.as_str()));
+
+                // Written in whatever order somebody typed, stored in the
+                // order the layout declared, because a field's place is a
+                // property of the type rather than of one literal. When the
+                // written order differs, lower the field expressions in the
+                // source order into temporaries first: a literal's fields are
+                // evaluated as written, and the backend used to run them in
+                // declaration order, so an effect in one field could observe
+                // the wrong order.
+                if !written_in_order {
+                    let mut stmts = Vec::new();
+                    let mut locals: HashMap<String, Local> = HashMap::new();
+                    for written in fields {
+                        let (_, ty) = declared
+                            .iter()
+                            .find(|(name, _)| name.as_str() == written.name.name.as_str())
+                            .ok_or_else(|| {
+                                unlowered(
+                                    "a field this literal's type does not declare",
+                                    written.span,
+                                )
+                            })?;
+                        let local = match &written.value {
+                            Some(value) => {
+                                let lowered = self.expr(value)?;
+                                let local = self.function.add_local(ty.clone());
+                                stmts.push(Stmt::Assign {
+                                    local,
+                                    value: lowered,
+                                });
+                                local
+                            }
+                            None => {
+                                let def =
+                                    self.resolutions.resolution(written.name.span).ok_or_else(
+                                        || unlowered("a shorthand field", written.name.span),
+                                    )?;
+                                match self.slots.get(&def) {
+                                    Some(local) => *local,
+                                    None => {
+                                        return Err(unlowered(
+                                            "a shorthand field naming something that is not a local",
+                                            written.name.span,
+                                        ));
+                                    }
+                                }
+                            }
+                        };
+                        locals.insert(written.name.name.clone(), local);
+                    }
+                    let mut values = Vec::new();
+                    for (name, _) in &declared {
+                        let local = locals
+                            .get(name)
+                            .copied()
+                            .ok_or_else(|| unlowered("a literal missing a field", *span))?;
+                        values.push(Expr::Local(local));
+                    }
+                    let make = Expr::Make {
+                        layout,
+                        variant,
+                        fields: values,
+                    };
+                    return Ok(if stmts.is_empty() {
+                        make
+                    } else {
+                        Expr::Block(Box::new(Block { stmts, value: make }))
+                    });
+                }
+
                 let mut values = Vec::new();
-                for field in &declared {
+                for (field, _) in &declared {
                     let written = fields
                         .iter()
                         .find(|given| given.name.name.as_str() == field.as_str())
@@ -3234,25 +3308,76 @@ impl Lowering<'_> {
 
             // In the order the state was declared, not the order it was
             // written, since the layout is what the operations read.
-            let declared: Vec<String> = self.layout(shape).variants[0]
+            let declared: Vec<(String, Ty)> = self.layout(shape).variants[0]
                 .fields
                 .iter()
-                .map(|field| field.name.clone())
+                .map(|field| (field.name.clone(), field.ty.clone()))
                 .collect();
-            let mut start = Vec::new();
-            for field in &declared {
-                let written = initial
-                    .iter()
-                    .find(|init| init.name.name.as_str() == field.as_str())
-                    .ok_or_else(|| unlowered("an installation missing a state field", span))?;
-                let value = match &written.value {
-                    Some(value) => self.expr(value)?,
-                    None => return Err(unlowered("a shorthand state field", written.span)),
-                };
-                start.push(value);
-            }
+            let written_in_order = initial
+                .iter()
+                .map(|given| given.name.name.as_str())
+                .eq(declared.iter().map(|(name, _)| name.as_str()));
+            let state = if written_in_order {
+                let mut start = Vec::new();
+                for (field, _) in &declared {
+                    let written = initial
+                        .iter()
+                        .find(|init| init.name.name.as_str() == field.as_str())
+                        .ok_or_else(|| unlowered("an installation missing a state field", span))?;
+                    let value = match &written.value {
+                        Some(value) => self.expr(value)?,
+                        None => return Err(unlowered("a shorthand state field", written.span)),
+                    };
+                    start.push(value);
+                }
+                Expr::Make {
+                    layout: shape,
+                    variant: 0,
+                    fields: start,
+                }
+            } else {
+                // The initialisers are expressions too, evaluated left to
+                // right as written, so run them in that order into
+                // temporaries and place the results in the layout's order.
+                let mut stmts = Vec::new();
+                let mut locals: HashMap<String, Local> = HashMap::new();
+                for written in &initial {
+                    let (_, ty) = declared
+                        .iter()
+                        .find(|(name, _)| name.as_str() == written.name.name.as_str())
+                        .ok_or_else(|| {
+                            unlowered(
+                                "an installation with a state field the handler does not declare",
+                                written.span,
+                            )
+                        })?;
+                    let value = match &written.value {
+                        Some(value) => self.expr(value)?,
+                        None => return Err(unlowered("a shorthand state field", written.span)),
+                    };
+                    let local = self.function.add_local(ty.clone());
+                    stmts.push(Stmt::Assign { local, value });
+                    locals.insert(written.name.name.clone(), local);
+                }
+                let mut start = Vec::new();
+                for (name, _) in &declared {
+                    let local = locals
+                        .get(name)
+                        .copied()
+                        .ok_or_else(|| unlowered("an installation missing a state field", span))?;
+                    start.push(Expr::Local(local));
+                }
+                Expr::Block(Box::new(Block {
+                    stmts,
+                    value: Expr::Make {
+                        layout: shape,
+                        variant: 0,
+                        fields: start,
+                    },
+                }))
+            };
 
-            installations.push((effect, shape, operations, start));
+            installations.push((effect, operations, state));
         }
 
         let ty = match &body.tail {
@@ -3262,14 +3387,10 @@ impl Lowering<'_> {
         let mut inner = Expr::Block(Box::new(self.block(body)?));
 
         // Written first means outermost, so they are wrapped from the inside.
-        for (effect, shape, operations, start) in installations.into_iter().rev() {
+        for (effect, operations, state) in installations.into_iter().rev() {
             inner = Expr::Install {
                 effect,
-                state: Box::new(Expr::Make {
-                    layout: shape,
-                    variant: 0,
-                    fields: start,
-                }),
+                state: Box::new(state),
                 operations,
                 body: Box::new(Block::of(inner)),
                 ty: Box::new(ty.clone()),
