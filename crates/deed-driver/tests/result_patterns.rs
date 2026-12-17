@@ -1,4 +1,4 @@
-//! Matching on a `Result`.
+﻿//! Matching on a `Result`.
 
 use deed_diagnostics::{Diagnostic, SourceMap, render_human};
 use deed_driver::check_text;
@@ -288,6 +288,37 @@ fn renaming_the_binding_fixes_it() {
          \x20 }\n\
          }\n",
     ));
+}
+
+/// `with` installs a handler. A record or other value there used to pass
+/// `deed check` and stop in the interpreter with "cannot run this handler".
+#[test]
+fn with_requires_a_handler_declaration() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         record P { a: Int }\n\n\
+         fn f() -> Int {\n\
+         \x20   with P { a: 1 } { 1 }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::NOT_A_HANDLER),
+        "{text}"
+    );
+    assert!(text.contains("`with` installs handlers"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         effect E { fn op() -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   state n: Int\n\
+         \x20   fn op() -> Int { n }\n\
+         }\n\n\
+         fn f() -> Int {\n\
+         \x20   with H { n: 1 } { E.op() }\n\
+         }\n",
+    );
 }
 
 /// An `if` with no `else` yields `()` when the condition is false. A function

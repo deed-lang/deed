@@ -3690,12 +3690,46 @@ impl<'a> Checker<'a> {
 
             Expr::With { handlers, body, .. } => {
                 for handler in handlers {
-                    self.infer(handler);
+                    let ty = self.infer(handler);
                     self.state_was_given(handler);
+                    self.require_handler(handler, &ty);
                 }
                 self.check_block(body)
             }
         }
+    }
+
+    /// Refuses a `with` item whose type is not a handler declaration.
+    fn require_handler(&mut self, handler: &Expr, ty: &Ty) {
+        let widened = self.widen(ty);
+        if widened.absorbs() {
+            return;
+        }
+        let is_handler = match &widened {
+            Ty::Named { def, .. } => {
+                matches!(self.types.nominal(*def), Some(Nominal::Handler { .. }))
+            }
+            Ty::External { .. } => {
+                matches!(
+                    self.external_item(&widened),
+                    Some(SurfaceItem::Handler { .. })
+                )
+            }
+            _ => false,
+        };
+        if is_handler {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        self.emit(
+            Diagnostic::error(
+                codes::NOT_A_HANDLER,
+                self.file,
+                handler.span(),
+                format!("`with` installs handlers, and this is {described}"),
+            )
+            .with_primary_label("not a handler"),
+        );
     }
 
     /// A handler installed by name alone, with the state it declared left out.

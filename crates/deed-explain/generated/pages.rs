@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4037",
+        name: "NOT_A_HANDLER",
+        text: "A `with` handler that is not a handler declaration.\n\n`with` installs handlers: it discharges the effect a handler implements\nfor the block it wraps. A record or any other value passed there was never\nchecked, and reached the interpreter as \"the interpreter cannot run this\nhandler\", a message that says a checked file should not get there.",
+        example: Some("module a\n\nrecord P { a: Int }\n\nfn f() -> Int {\n    with P { a: 1 } { 1 }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4036",
         name: "CONTRACT_ONLY",
         text: "`old(...)` or `unchanged(...)` written outside a contract clause.\n\nBoth name a value on entry to a call, which only a contract clause has.\nThe checker accepted them anywhere, and a body using one passed\n`deed check` only to stop at run time with \"the interpreter cannot run\n`old` outside a contract\" — a message whose note says a checked file\nshould never reach it.",
