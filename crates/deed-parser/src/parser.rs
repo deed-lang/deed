@@ -97,9 +97,21 @@ pub fn parse(file: FileId, tokens: &[Token]) -> Parsed {
         diagnostics: Vec::new(),
         struct_lit: StructLit::Allow,
         last_error_at: None,
+        depth: 0,
+        poisoned: false,
     }
     .parse_module()
 }
+
+/// How deep expressions, types and patterns may nest before the parser stops.
+///
+/// The parser and every pass after it walk syntax recursively, so a file with
+/// thousands of nested parentheses, a very long chain of binary operators, or
+/// deeply nested generic type arguments overflows the host stack and kills the
+/// process rather than producing a diagnostic. A limit of 128 is far beyond
+/// any written declaration and keeps the tree shallow enough for the passes
+/// that follow to walk it, including on hosts with a small stack.
+const MAX_DEPTH: usize = 128;
 
 /// Whether a `{` after an expression starts a struct literal or a block.
 ///
@@ -270,6 +282,13 @@ struct Parser<'a> {
     /// Position of the last reported error, used to suppress the cascade that
     /// otherwise follows a single mistake.
     last_error_at: Option<usize>,
+    /// Recursion depth of the parser, shared by expressions, types and
+    /// patterns so no one of them can exhaust the host stack on its own.
+    depth: usize,
+    /// Set once the depth limit is reported. Every later construct becomes an
+    /// error node without recursing, so the rest of the file unwinds without
+    /// a second cascade of diagnostics.
+    poisoned: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -371,11 +390,47 @@ impl<'a> Parser<'a> {
     fn emit(&mut self, diagnostic: Diagnostic) {
         // One mistake should produce one diagnostic. Everything derived from it
         // is noise that buries the line actually needing an edit.
-        if self.last_error_at == Some(self.pos) {
+        if self.poisoned || self.last_error_at == Some(self.pos) {
             return;
         }
         self.last_error_at = Some(self.pos);
         self.diagnostics.push(diagnostic);
+    }
+
+    /// Reports that the syntax nests past what the parser will follow.
+    ///
+    /// The first one is kept and the rest of the file is read as error nodes
+    /// with diagnostics suppressed. A depth overflow cannot leave a useful
+    /// tree behind, and letting the recovery paths report their own missing
+    /// delimiters would bury the one answer in thousands of derived ones.
+    fn too_deep(&mut self) {
+        if self.poisoned {
+            return;
+        }
+        self.poisoned = true;
+        let span = self.span();
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::TOO_DEEPLY_NESTED,
+                self.file,
+                span,
+                format!("this nests more than {MAX_DEPTH} levels deep"),
+            )
+            .with_primary_label("too deeply nested to parse")
+            .with_note(
+                "expressions, types and patterns share one nesting budget; name a part of it \
+                 in a `let` or split the declaration",
+            ),
+        );
+    }
+
+    fn enter_nesting(&mut self) -> bool {
+        if self.poisoned || self.depth >= MAX_DEPTH {
+            self.too_deep();
+            return false;
+        }
+        self.depth += 1;
+        true
     }
 
     /// Consumes `kind`, or reports what was expected and leaves the stream alone.
@@ -857,7 +912,25 @@ impl<'a> Parser<'a> {
     /// expression position and with them the `f<a>(b)` versus `f < a > (b)`
     /// ambiguity that costs other parsers a real amount of lookahead.
     fn parse_type_params(&mut self) -> Vec<Ident> {
-        self.parse_declaration_params().0
+        let (generics, rows) = self.parse_declaration_params();
+        for row in rows {
+            self.emit(
+                Diagnostic::error(
+                    codes::UNEXPECTED_TOKEN,
+                    self.file,
+                    row.span,
+                    format!(
+                        "`{}` is a row variable, and a type declaration cannot take one",
+                        row.name
+                    ),
+                )
+                .with_primary_label("row variables are only allowed on functions and effects")
+                .with_note(
+                    "a row variable stands for the effects of a callback, and a record, choice or alias has none to describe",
+                ),
+            );
+        }
+        generics
     }
 
     /// The same list, which may also hold row variables written `uses r`.
@@ -1643,6 +1716,22 @@ impl<'a> Parser<'a> {
             any = true;
             self.bump();
 
+            if self.at_contract_end() {
+                self.emit(
+                    Diagnostic::error(
+                        codes::UNEXPECTED_TOKEN,
+                        self.file,
+                        kw_span,
+                        format!(
+                            "`{}` needs at least one clause before the body",
+                            kw.as_str()
+                        ),
+                    )
+                    .with_primary_label("nothing follows this contract keyword")
+                    .with_note("a contract keyword introduces its obligations, not an empty list"),
+                );
+            }
+
             match kw {
                 Keyword::Where => {
                     let mut items = self.parse_contract_list(|p| p.parse_requires());
@@ -1868,6 +1957,15 @@ impl<'a> Parser<'a> {
     // -- types -------------------------------------------------------------
 
     fn parse_type(&mut self) -> Type {
+        if !self.enter_nesting() {
+            return Type::Error(self.span());
+        }
+        let ty = self.parse_type_inner();
+        self.depth -= 1;
+        ty
+    }
+
+    fn parse_type_inner(&mut self) -> Type {
         if self.at(&TokenKind::LParen) {
             let start = self.bump().span;
             self.expect(TokenKind::RParen, "the unit type");
@@ -2072,7 +2170,15 @@ impl<'a> Parser<'a> {
 
         if self.at_kw(Keyword::Return) {
             let start = self.bump().span;
-            let value = if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Semi) {
+            // A line break ends an expression, so a value belongs to `return`
+            // only when it is on the same line. Without this, `return` on its
+            // own line took the first expression of the next statement as its
+            // value and rejected a following `let`/`assert` as not an
+            // expression.
+            let value = if self.at(&TokenKind::RBrace)
+                || self.at(&TokenKind::Semi)
+                || self.peek().starts_line
+            {
                 None
             } else {
                 Some(self.parse_expr())
@@ -2325,6 +2431,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
+        if !self.enter_nesting() {
+            return Expr::Error(self.span());
+        }
+        let mut chain = 0usize;
         let mut lhs = self.parse_unary();
 
         // `0..10`. Two dots in a row are never anything else in this grammar,
@@ -2361,6 +2471,14 @@ impl<'a> Parser<'a> {
             if bp < min_bp || self.continues_a_new_line() {
                 break;
             }
+            // A left-associative chain builds a deeper tree without recursing,
+            // so each operator in the chain spends one level of the same
+            // budget the recursion spends. The levels are given back before
+            // returning.
+            if !self.enter_nesting() {
+                break;
+            }
+            chain += 1;
             let op_span = self.bump().span;
             if let Some(symbol) = spelled {
                 self.word_for_an_operator(op_span, symbol);
@@ -2375,6 +2493,7 @@ impl<'a> Parser<'a> {
             };
         }
 
+        self.depth -= 1 + chain;
         lhs
     }
 
@@ -2646,6 +2765,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Expr {
+        if !self.enter_nesting() {
+            return Expr::Error(self.span());
+        }
+        let expr = self.parse_unary_inner();
+        self.depth -= 1;
+        expr
+    }
+
+    fn parse_unary_inner(&mut self) -> Expr {
         // The smallest `Int` is written with the digits one past the largest,
         // so this pair is one literal rather than a minus applied to a number
         // that does not exist. Read as an operator it would be a negation of
@@ -2653,10 +2781,10 @@ impl<'a> Parser<'a> {
         // alone and this is where the two are put together.
         if self.at(&TokenKind::Minus) && matches!(self.nth_kind(1), TokenKind::IntAtLimit) {
             let span = self.bump().span.to(self.bump().span);
-            return Expr::Int {
+            return self.parse_postfix_from(Expr::Int {
                 value: i64::MIN,
                 span,
-            };
+            });
         }
 
         let op = match self.kind() {
@@ -2681,10 +2809,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Expr {
-        let mut expr = self.parse_primary();
+        let expr = self.parse_primary();
+        self.parse_postfix_from(expr)
+    }
 
+    fn parse_postfix_from(&mut self, mut expr: Expr) -> Expr {
         loop {
-            if self.continues_a_new_line() {
+            // Once the depth limit has been reported, the tokens left on the
+            // line are not worth wrapping into a chain of calls and fields:
+            // doing that builds a tree exactly as deep as the input, which is
+            // the tree the limit exists to prevent.
+            if self.poisoned || self.continues_a_new_line() {
                 break;
             }
             if self.at(&TokenKind::Dot) && matches!(self.nth_kind(1), TokenKind::Ident(_)) {
@@ -3324,6 +3459,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pattern(&mut self) -> Pattern {
+        if !self.enter_nesting() {
+            return Pattern::Error(self.span());
+        }
+        let pattern = self.parse_pattern_inner();
+        self.depth -= 1;
+        pattern
+    }
+
+    fn parse_pattern_inner(&mut self) -> Pattern {
         let span = self.span();
 
         match self.kind().clone() {

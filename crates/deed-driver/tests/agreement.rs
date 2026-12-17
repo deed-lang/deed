@@ -109,11 +109,54 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1,
         },
+        // An `if` used as a value whose one branch doubles as a `return` has
+        // no tail expression there, yet the whole `if` still has the other
+        // branch's type. Deriving the type from the then tail gave it Unit
+        // and the module failed validation for leaving a value behind.
+        Agreed {
+            name: "an if value with a returning branch",
+            source: "module a\n\nfn pick(flag: Bool) -> Int {\n    let x = if flag { return 5 } else { 2 }\n    x + 1\n}\n\nfn answer() -> Int { pick(true) * 10 + pick(false) }\n\ntest \"a returning branch does not change the value type\" {\n    assert pick(true) == 5\n    assert pick(false) == 3\n}\n",
+            call: "answer",
+            expect: 53,
+        },
+        // A literal's fields and a handler's initial state are evaluated in
+        // the order they are written, even though the layout stores them in
+        // declaration order. The backend used to lower field expressions in
+        // declaration order, so an effect in one field saw the other first.
+        Agreed {
+            name: "literal fields and handler state evaluate as written",
+            source: "module a\n\neffect Log {\n    fn mark(n: Int) -> Int\n    fn order() -> Int\n}\n\nhandler Trace implements Log {\n    state seen: Int\n\n    fn mark(n) -> Int {\n        seen = seen * 10 + n\n        n\n    }\n\n    fn order() -> Int { seen }\n}\n\neffect E {\n    fn val() -> Int\n}\n\nhandler H implements E {\n    state a: Int\n    state b: Int\n\n    fn val() -> Int { a * 10 + b }\n}\n\nrecord P {\n    a: Int,\n    b: Int,\n}\n\nfn record_order() -> Int {\n    with Trace { seen: 0 } {\n        let p = P { b: Log.mark(1), a: Log.mark(2) }\n        let _unused = p.a + p.b\n        Log.order()\n    }\n}\n\nfn handler_order() -> Int {\n    with Trace { seen: 0 } {\n        let _r = with H { b: Log.mark(1), a: Log.mark(2) } { E.val() }\n        Log.order()\n    }\n}\n\nfn answer() -> Int { record_order() * 100 + handler_order() }\n\ntest \"fields run in written order\" {\n    assert record_order() == 12\n    assert handler_order() == 12\n}\n",
+            call: "answer",
+            expect: 1212,
+        },
+        Agreed {
+            name: "handler state fields of different types still evaluate in written order",
+            source: "module a\n\neffect E {\n    fn val() -> Int\n}\n\nhandler Mixed implements E {\n    state flag: Bool\n    state n: Int\n\n    fn val() -> Int {\n        if flag {\n            n\n        } else {\n            0\n        }\n    }\n}\n\nfn answer() -> Int {\n    with Mixed { n: 7, flag: true } {\n        E.val()\n    }\n}\n\ntest \"out-of-order mixed state fields\" {\n    assert answer() == 7\n}\n",
+            call: "answer",
+            expect: 7,
+        },
+        // Both engines promise short-circuit `&&` and `||`. The backend used
+        // to emit a plain bitwise operator over both sides, so the right side
+        // ran even when the left had already decided the answer.
+        Agreed {
+            name: "and and or short-circuit",
+            source: "module a\n\nfn boom() -> Bool { (1 / 0) == 0 }\n\nfn answer() -> Int {\n    if false && boom() {\n        1\n    } else if true || boom() {\n        2\n    } else {\n        3\n    }\n}\n\ntest \"the right side waits for the left\" {\n    assert answer() == 2\n}\n",
+            call: "answer",
+            expect: 2,
+        },
         Agreed {
             name: "negation and not",
             source: "module a\n\nfn answer() -> Int {\n    if !(0 - 5 > 0) {\n        0 - 7\n    } else {\n        7\n    }\n}\n\ntest \"a negative number is less than zero\" {\n    assert answer() == 0 - 7\n}\n",
             call: "answer",
             expect: -7,
+        },
+        // Only one leading sign is allowed. Checking `-` and `+` one after
+        // the other used to let `-+5` consume both signs and return `-5`.
+        Agreed {
+            name: "to_int refuses two leading signs",
+            source: "module a\n\nfn size(text: String) -> Int {\n    match to_int(text) {\n        ok(n) => n,\n        err(why) => 0 - length(why),\n    }\n}\n\nfn answer() -> Int {\n    size(\"-+5\") + size(\"+-\") + size(\"+7\")\n}\n\ntest \"two signs are not a number\" {\n    assert size(\"-+5\") == 0 - 21\n    assert size(\"+-\") == 0 - 20\n    assert size(\"+7\") == 7\n    assert answer() == 0 - 34\n}\n",
+            call: "answer",
+            expect: -34,
         },
         Agreed {
             name: "one function calling another calling another",
@@ -425,6 +468,14 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 18,
         },
+        // A postcondition that holds is checked on the way out by both
+        // engines, and the answer is the function's value.
+        Agreed {
+            name: "a postcondition that holds",
+            source: "module a\n\nfn doubled(n: Int) -> Int\n  ensures\n    ok => result == n + n,\n{\n    n + n\n}\n\nfn answer() -> Int { doubled(21) }\n\ntest \"a postcondition holds\" {\n    assert answer() == 42\n}\n",
+            call: "answer",
+            expect: 42,
+        },
         // A contract belongs to the function, not to the way it was called,
         // so a name handed over as a value keeps the clause it was declared
         // with.
@@ -548,6 +599,12 @@ fn programs() -> Vec<Agreed> {
             source: "module a\n\neffect Task<uses r> {\n    fn fork(step: Fn() uses r -> ()) -> ()\n    fn run() -> ()\n}\n\neffect Tally {\n    fn add(n: Int) -> ()\n    fn total() -> Int\n}\n\nhandler Summer implements Tally {\n    state sum: Int\n\n    fn add(n) -> () {\n        sum = sum + n\n    }\n\n    fn total() -> Int { sum }\n}\n\nhandler Queued implements Task {\n    state queue: List<Fn() uses r -> ()>\n\n    fn fork(step) -> () {\n        queue = push(queue, step)\n    }\n\n    fn run() -> ()\n      uses\n        r,\n    {\n        for held in queue with done = () {\n            held()\n        }\n    }\n}\n\nfn hundred() -> ()\n  uses\n    Tally.add,\n{\n    Tally.add(100)\n}\n\nfn queued() -> Int\n  uses\n    Tally.add,\n    Tally.total,\n{\n    with Queued { queue: [] } {\n        Task.fork(|| {\n            Tally.add(1)\n            Task.fork(hundred)\n        })\n        Task.fork(|| Tally.add(10))\n        Task.run()\n    }\n    Tally.total()\n}\n\nfn answer() -> Int {\n    with Summer { sum: 0 } {\n        queued()\n    }\n}\n\ntest \"a closure that lifts something still points at itself\" {\n    assert answer() == 11\n}\n",
             call: "answer",
             expect: 11,
+        },
+        Agreed {
+            name: "a closure that installs a handler over a captured local",
+            source: "module a\n\neffect Ask {\n    fn get() -> Int\n}\n\nhandler Fixed implements Ask {\n    state n: Int\n\n    fn get() -> Int { n }\n}\n\nfn answer() -> Int {\n    let k = 7\n    let step = || with Fixed { n: k } { Ask.get() }\n    step()\n}\n\ntest \"a closure captures through a with block\" {\n    assert answer() == 7\n}\n",
+            call: "answer",
+            expect: 7,
         },
         Agreed {
             name: "a match on a choice",
@@ -886,6 +943,12 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: -1541176547504009910,
         },
+        Agreed {
+            name: "the hash of text made by a helper",
+            source: "module a\n\nfn answer() -> Int {\n    if hash(to_string(123)) == hash(\"123\") {\n        1\n    } else {\n        0\n    }\n}\n\ntest \"hash still walks into a helper call\" {\n    assert answer() == 1\n}\n",
+            call: "answer",
+            expect: 1,
+        },
         // The one that found a real disagreement: the backend absorbed the
         // record's name and the interpreter had no name to absorb, because a
         // record there is bare fields.
@@ -950,6 +1013,14 @@ fn programs() -> Vec<Agreed> {
             source: "module a\n\nrecord Point { x: Int, y: Int }\n\nfn answer() -> Int {\n    let one = Point { x: 1, y: 2 }\n    let other = Point { x: 1, y: 2 }\n    if one == other {\n        hash(one)\n    } else {\n        0\n    }\n}\n\ntest \"the fold and the comparison are different functions\" {\n    assert answer() == -663802745891465335\n}\n",
             call: "answer",
             expect: -663802745891465335,
+        },
+        // `()` has no representation and still absorbs a zero word in the
+        // interpreter. Skipping the fold in the backend made the two disagree.
+        Agreed {
+            name: "the hash of unit",
+            source: "module a\n\nfn answer() -> Int { hash(()) }\n\ntest \"unit is a zero word\" {\n    assert answer() == -5808590958014384161\n}\n",
+            call: "answer",
+            expect: -5808590958014384161,
         },
     ]
 }
@@ -1116,6 +1187,87 @@ test \"a call across a file boundary\" {\n\
     assert_eq!(
         call(&module, "answer", &[]).expect("this runs"),
         Some(Value::I64(12))
+    );
+}
+
+#[test]
+fn function_values_with_the_same_name_in_two_modules_stay_distinct() {
+    let first = "module first\n\n\
+fn d(n: Int) -> Int { n + n }\n\n\
+fn run_a() -> Int {\n\
+\x20   let f = d\n\
+\x20   f(3)\n\
+}\n";
+    let second = "module second\n\n\
+fn d(n: Int) -> Int { n * n }\n\n\
+fn run_b() -> Int {\n\
+\x20   let f = d\n\
+\x20   f(3)\n\
+}\n";
+    let caller = "module a\n\n\
+use first.{run_a}\n\n\
+use second.{run_b}\n\n\
+fn answer() -> Int { run_a() + run_b() }\n\n\
+test \"same-named functions as values stay apart\" {\n\
+\x20   assert run_a() == 6\n\
+\x20   assert run_b() == 9\n\
+\x20   assert answer() == 15\n\
+}\n";
+
+    let mut sources = SourceMap::new();
+    let ids = vec![
+        sources.add("a.deed".to_string(), caller.to_string()),
+        sources.add("first.deed".to_string(), first.to_string()),
+        sources.add("second.deed".to_string(), second.to_string()),
+    ];
+    let checks = check_all(&sources, &ids);
+    assert!(
+        !checks[0].has_errors(),
+        "the caller should check: {:?}",
+        checks[0].diagnostics
+    );
+
+    let mut interpreted = Interpreted::new();
+    for checked in &checks {
+        interpreted.add(
+            checked.file,
+            &checked.module,
+            &checked.resolutions,
+            checked.guards(),
+            checked.rows(),
+            checked.operators(),
+        );
+    }
+    let outcomes = run_tests(&interpreted, checks[0].file);
+    assert!(
+        outcomes[0].failure.is_none(),
+        "the interpreter should agree: {:?}",
+        outcomes[0].failure
+    );
+
+    let alongside = vec![
+        deed_mir::Alongside {
+            module: &checks[1].module,
+            resolutions: &checks[1].resolutions,
+            types: &checks[1].types,
+        },
+        deed_mir::Alongside {
+            module: &checks[2].module,
+            resolutions: &checks[2].resolutions,
+            types: &checks[2].types,
+        },
+    ];
+    let lowered = deed_mir::lower_alongside(
+        &checks[0].module,
+        &checks[0].resolutions,
+        &checks[0].types,
+        &alongside,
+    )
+    .expect("this lowers");
+    let module = compile(&lowered).expect("this compiles");
+    assert_eq!(
+        call(&module, "answer", &[]).expect("this runs"),
+        Some(Value::I64(15))
     );
 }
 

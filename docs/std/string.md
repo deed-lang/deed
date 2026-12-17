@@ -117,6 +117,8 @@ pure
 assert index_of("hello world", "world") == 6
 assert index_of("hello world", "hello") == 0
 assert index_of("hello", "z") == 5
+assert index_of("hello", "") == 0
+assert index_of("", "") == 0
 ```
 
 ## `starts_with`
@@ -232,6 +234,8 @@ assert contains("hello world", "world") == true
 assert contains("hello world", "planet") == false
 assert contains("aaa", "aa") == true
 assert contains("", "x") == false
+assert contains("hello", "") == true
+assert contains("", "") == true
 ```
 
 ## `replace`
@@ -316,6 +320,7 @@ pure
 ```deed
 assert pad_left("ab", 5) == "   ab"
 assert pad_left("abcdef", 3) == "abcdef"
+assert pad_left("ab", Int.min) == "ab"
 ```
 
 ## `pad_right`
@@ -353,6 +358,7 @@ pure
 ```deed
 assert pad_right("ab", 5) == "ab   "
 assert pad_right("abcdef", 3) == "abcdef"
+assert pad_right("ab", Int.min) == "ab"
 ```
 
 ## `trim_start`

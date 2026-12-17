@@ -283,3 +283,12 @@ pub const FIELD_ASSIGNMENT: &str = "DEED2027";
 /// never ran. Both blocks are still parsed so the reader sees whether either
 /// had its own syntax mistakes; the first is kept for the tree.
 pub const DUPLICATE_FINALLY: &str = "DEED2029";
+
+/// Syntax nested past the parser's depth limit.
+///
+/// The parser and every pass after it walk the tree recursively, so a file
+/// with thousands of nested parentheses, a very long chain of binary
+/// operators, or deeply nested generic arguments used to overflow the host
+/// stack and kill `deed check` rather than producing a diagnostic. The parser
+/// stops at a fixed depth and reports this instead.
+pub const TOO_DEEPLY_NESTED: &str = "DEED2028";
