@@ -1321,6 +1321,7 @@ fn run_doc(files: &[PathBuf]) -> ExitCode {
         sources,
         checks,
         manifest_diagnostics,
+        ..
     } = match check_module_set(&mut resolved) {
         Ok(checked) => checked,
         Err(error) => {
@@ -3450,7 +3451,7 @@ mod component_tests {
             Ty::Aggregate(pair),
         ));
 
-        let wit = generate_wit("generic", &program);
+        let wit = generate_wit("generic", &program, &all_functions(&program));
         assert_eq!(
             wit,
             concat!(
@@ -3488,7 +3489,7 @@ mod component_tests {
             Ty::List(Box::new(Ty::Aggregate(third))),
         ));
 
-        let wit = generate_wit("collide", &program);
+        let wit = generate_wit("collide", &program, &all_functions(&program));
         assert_eq!(
             wit,
             concat!(
