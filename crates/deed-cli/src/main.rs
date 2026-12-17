@@ -4,7 +4,7 @@ mod args;
 mod lock;
 mod scaffold;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1054,20 +1054,62 @@ fn to_wit_type(ty: &deed_mir::Ty, program: &deed_mir::Program) -> String {
     }
 }
 
-/// Converts snake_case to kebab-case, as WIT identifiers require.
+/// The same spelling, using the one assigned to each instantiated layout.
+///
+/// A generic record's layout is named `Pair<Int, Str>` in MIR so two
+/// instantiations are different shapes, which is not a WIT identifier. The
+/// assigned table keeps sanitized names distinct as well as valid.
+fn to_wit_type_named(
+    ty: &deed_mir::Ty,
+    program: &deed_mir::Program,
+    names: &HashMap<deed_mir::LayoutId, String>,
+) -> String {
+    match ty {
+        deed_mir::Ty::List(elem) => format!("list<{}>", to_wit_type_named(elem, program, names)),
+        deed_mir::Ty::Aggregate(id) => names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| to_kebab(&program.layout(*id).name)),
+        _ => to_wit_type(ty, program),
+    }
+}
+
+/// Converts a Deed name into a WIT kebab-case identifier.
+///
+/// Underscores and any other non-alphanumeric characters become single
+/// hyphens, leading/trailing hyphens are dropped, ASCII letters are lowered,
+/// and a leading digit gets a `t` so the result is always one valid WIT word.
 fn to_kebab(s: &str) -> String {
-    s.replace('_', "-").to_lowercase()
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !out.is_empty() {
+                out.push('-');
+            }
+            separator = false;
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    if out.is_empty() {
+        out.push_str("item");
+    }
+    if out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        out.insert(0, 't');
+    }
+    out
 }
 
 /// The module declaration name, or a fallback derived from the first segment.
 ///
 /// WIT package names use `namespace:name`, so `deed` is the namespace and the
 /// module path becomes the name. Slashes separate segments in a module path
-/// (`my/module`) and are replaced with hyphens in the WIT name (`deed:my-module`),
-/// since WIT uses hyphens as the segment separator within a package name.
+/// (`my/module`) and become hyphens in the WIT name (`deed:my-module`).
 fn component_name(module: &deed_ast::Module) -> String {
     match &module.name {
-        Some(path) => path.to_string_path().replace(['/', '_'], "-"),
+        Some(path) => to_kebab(&path.to_string_path()),
         None => "unnamed".to_string(),
     }
 }
@@ -1097,19 +1139,40 @@ fn generate_wit(
         }
     }
 
+    // A layout's MIR name can carry type arguments (`Pair<Int, Str>`) which
+    // are not WIT identifiers. Assign each needed layout one valid, unique
+    // WIT name before printing any of them.
+    let mut layout_names: HashMap<deed_mir::LayoutId, String> = HashMap::new();
+    let mut used_names: HashSet<String> = HashSet::new();
+    for id in &needed {
+        let base = to_kebab(&program.layout(*id).name);
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .find(|candidate| used_names.insert(candidate.clone()))
+            .expect("some suffix is unused");
+        layout_names.insert(*id, name);
+    }
+
     // Emit type definitions before the world block that uses them.
     for id in &needed {
         let layout = program.layout(*id);
-        let is_record = layout.variants.len() == 1 && layout.variants[0].name == layout.name;
+        let name = layout_names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| to_kebab(&layout.name));
+        // `choice` is the declaration's own answer. A generic record has a
+        // layout name with type arguments while its single variant keeps the
+        // bare record name, so comparing the two would turn it into a variant.
+        let is_record = !layout.choice;
         if is_record {
             let variant = &layout.variants[0];
-            let _ = writeln!(out, "record {} {{", to_kebab(&layout.name));
+            let _ = writeln!(out, "record {name} {{");
             for field in &variant.fields {
                 let _ = writeln!(
                     out,
                     "    {}: {},",
                     to_kebab(&field.name),
-                    to_wit_type(&field.ty, program)
+                    to_wit_type_named(&field.ty, program, &layout_names)
                 );
             }
             let _ = writeln!(out, "}}");
@@ -1118,20 +1181,20 @@ fn generate_wit(
             // fields, then the variant itself.
             for variant in &layout.variants {
                 if variant.fields.len() > 1 {
-                    let aux = format!("{}-{}", to_kebab(&layout.name), to_kebab(&variant.name));
+                    let aux = format!("{name}-{}", to_kebab(&variant.name));
                     let _ = writeln!(out, "record {aux} {{");
                     for field in &variant.fields {
                         let _ = writeln!(
                             out,
                             "    {}: {},",
                             to_kebab(&field.name),
-                            to_wit_type(&field.ty, program)
+                            to_wit_type_named(&field.ty, program, &layout_names)
                         );
                     }
                     let _ = writeln!(out, "}}");
                 }
             }
-            let _ = writeln!(out, "variant {} {{", to_kebab(&layout.name));
+            let _ = writeln!(out, "variant {name} {{");
             for variant in &layout.variants {
                 match variant.fields.len() {
                     0 => {
@@ -1142,11 +1205,11 @@ fn generate_wit(
                             out,
                             "    {}({}),",
                             to_kebab(&variant.name),
-                            to_wit_type(&variant.fields[0].ty, program)
+                            to_wit_type_named(&variant.fields[0].ty, program, &layout_names)
                         );
                     }
                     _ => {
-                        let aux = format!("{}-{}", to_kebab(&layout.name), to_kebab(&variant.name));
+                        let aux = format!("{name}-{}", to_kebab(&variant.name));
                         let _ = writeln!(out, "    {}({aux}),", to_kebab(&variant.name));
                     }
                 }
@@ -1172,7 +1235,7 @@ fn generate_wit(
             .iter()
             .enumerate()
             .filter(|(_, ty)| !matches!(ty, deed_mir::Ty::Unit))
-            .map(|(i, ty)| format!("p{i}: {}", to_wit_type(ty, program)))
+            .map(|(i, ty)| format!("p{i}: {}", to_wit_type_named(ty, program, &layout_names)))
             .collect();
         let params_str = params.join(", ");
 
@@ -1185,7 +1248,7 @@ fn generate_wit(
                 );
             }
             ret => {
-                let ret_str = to_wit_type(ret, program);
+                let ret_str = to_wit_type_named(ret, program, &layout_names);
                 let _ = writeln!(
                     out,
                     "    export {}: func({params_str}) -> {ret_str};",
@@ -3216,7 +3279,7 @@ mod component_tests {
         let inner = program.add_layout(record("Inner_Record", vec![("flag_value", Ty::Bool)]));
         let outcome = program.add_layout(Layout {
             name: "Outcome_Type".to_string(),
-            choice: false,
+            choice: true,
             variants: vec![
                 Variant {
                     name: "None".to_string(),
@@ -3300,7 +3363,7 @@ mod component_tests {
         let mut program = Program::new();
         let only = program.add_layout(Layout {
             name: "Solo_Choice".to_string(),
-            choice: false,
+            choice: true,
             variants: vec![Variant {
                 name: "Only".to_string(),
                 fields: vec![Field {
@@ -3326,6 +3389,115 @@ mod component_tests {
                 "\n",
                 "world component {\n",
                 "    export choose: func(p0: solo-choice) -> solo-choice;\n",
+                "}\n",
+            )
+        );
+    }
+
+    #[test]
+    fn instantiated_generic_layouts_are_records_with_valid_unique_names() {
+        let mut program = Program::new();
+        let pair = program.add_layout(Layout {
+            name: "Pair<Int, Str>".to_string(),
+            choice: false,
+            variants: vec![Variant {
+                name: "Pair".to_string(),
+                fields: vec![
+                    Field {
+                        name: "left".to_string(),
+                        ty: Ty::Int,
+                    },
+                    Field {
+                        name: "right".to_string(),
+                        ty: Ty::Str,
+                    },
+                ],
+            }],
+        });
+        let result = program.add_layout(Layout {
+            name: "Result<Int, Str>".to_string(),
+            choice: true,
+            variants: vec![
+                Variant {
+                    name: "ok".to_string(),
+                    fields: vec![Field {
+                        name: "value".to_string(),
+                        ty: Ty::Int,
+                    }],
+                },
+                Variant {
+                    name: "err".to_string(),
+                    fields: vec![Field {
+                        name: "value".to_string(),
+                        ty: Ty::Str,
+                    }],
+                },
+            ],
+        });
+        program.add_function(Function::new(
+            "keep",
+            vec![Ty::Aggregate(pair), Ty::Aggregate(result)],
+            Ty::Aggregate(pair),
+        ));
+
+        let wit = generate_wit("generic", &program);
+        assert_eq!(
+            wit,
+            concat!(
+                "package deed:generic;\n",
+                "\n",
+                "record pair-int-str {\n",
+                "    left: s64,\n",
+                "    right: string,\n",
+                "}\n",
+                "\n",
+                "variant result-int-str {\n",
+                "    ok(s64),\n",
+                "    err(string),\n",
+                "}\n",
+                "\n",
+                "world component {\n",
+                "    export keep: func(p0: pair-int-str, p1: result-int-str) -> pair-int-str;\n",
+                "}\n",
+            )
+        );
+    }
+
+    #[test]
+    fn colliding_instantiated_layout_names_stay_distinct_inside_lists() {
+        let mut program = Program::new();
+        let first = program.add_layout(record("Pair<Int, Str>", vec![("left", Ty::Int)]));
+        let second = program.add_layout(record("pair_int_str", vec![("middle", Ty::Str)]));
+        let third = program.add_layout(record("Pair_Int_Str", vec![("right", Ty::Bool)]));
+        program.add_function(Function::new(
+            "keep",
+            vec![
+                Ty::List(Box::new(Ty::Aggregate(first))),
+                Ty::Aggregate(second),
+            ],
+            Ty::List(Box::new(Ty::Aggregate(third))),
+        ));
+
+        let wit = generate_wit("collide", &program);
+        assert_eq!(
+            wit,
+            concat!(
+                "package deed:collide;\n",
+                "\n",
+                "record pair-int-str {\n",
+                "    left: s64,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-2 {\n",
+                "    middle: string,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-3 {\n",
+                "    right: bool,\n",
+                "}\n",
+                "\n",
+                "world component {\n",
+                "    export keep: func(p0: list<pair-int-str>, p1: pair-int-str-2) -> list<pair-int-str-3>;\n",
                 "}\n",
             )
         );
