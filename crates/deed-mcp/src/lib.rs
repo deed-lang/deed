@@ -116,9 +116,7 @@ impl Server {
         // rather than an empty result. It runs no method either: a
         // notification `initialize` or `tools/call` is not a request and must
         // not change the session's state or do work whose answer nobody reads.
-        if message.get("id").is_none() {
-            return None;
-        }
+        message.get("id")?;
 
         let params = message.get("params");
         let answer = match method {
