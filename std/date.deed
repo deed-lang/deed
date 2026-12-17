@@ -142,7 +142,13 @@ fn padded(value: Int) -> String {
 // this property would leave a program unable to sort dates without taking them
 // apart again.
 fn text(date: Date) -> String {
-    join([to_string(date.year), "-", padded(date.month), "-", padded(date.day)], "")
+    let year = to_string(date.year)
+    let shown = if date.year >= 0 && date.year < 1000 {
+        join([join(repeat("0", 4 - length(year)), ""), year], "")
+    } else {
+        year
+    }
+    join([shown, "-", padded(date.month), "-", padded(date.day)], "")
 }
 
 // The date a millisecond count lands on, as text, or the reason it refused.
@@ -213,4 +219,7 @@ test "the text sorts the way the dates do" {
     assert text(Date { year: 1999, month: 12, day: 31 }) < text(Date { year: 2000, month: 1, day: 1 })
     assert padded(9) == "09"
     assert padded(10) == "10"
+    assert text(Date { year: 7, month: 2, day: 3 }) == "0007-02-03"
+    assert text(Date { year: 999, month: 12, day: 31 }) == "0999-12-31"
+    assert text(Date { year: 7, month: 2, day: 3 }) < text(Date { year: 10, month: 1, day: 1 })
 }

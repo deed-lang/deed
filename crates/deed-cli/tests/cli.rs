@@ -173,6 +173,31 @@ fn review_receipts_authority_and_a_weaker_obligation() {
 }
 
 #[test]
+fn review_ignores_shipped_modules_added_by_an_import() {
+    let scratch = Scratch::new("review-shipped");
+    scratch.write("before/app.deed", "module app\n\nfn f() -> Int { 1 }\n");
+    scratch.write(
+        "after/app.deed",
+        "module app\n\nuse std/list.{map}\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| n + 1)\n}\n",
+    );
+    let output = run(&[
+        "review",
+        "--before",
+        scratch.path().join("before").to_str().unwrap(),
+        "--after",
+        scratch.path().join("after").to_str().unwrap(),
+        "--format=json",
+    ]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains("\"clean\":true"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stdout(&output).contains("std/list"), "{}", stdout(&output));
+}
+
+#[test]
 fn review_json_is_one_stable_receipt_object() {
     let scratch = Scratch::new("review-json");
     let (before, after) = review_fixture(&scratch);
@@ -707,6 +732,28 @@ fn compiled_assert_refuses_accepts_contract_failures_and_not_assertions() {
 }
 
 #[test]
+fn compiled_assert_refuses_accepts_a_failed_postcondition() {
+    let scratch = Scratch::new("compiled-refuses-post");
+    let file = scratch.write(
+        "post.deed",
+        "module post\n\n\
+         fn positive(n: Int, step: Fn() -> ()) -> Int\n\
+           ensures\n\
+             ok => result > 0,\n\
+         { n }\n\n\
+         test \"a postcondition refusal counts\" {\n\
+             assert refuses positive(0, || ())\n\
+         }\n",
+    );
+
+    let output = run(&["test", "--compiled", file.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(code(&output), 0, "{text}");
+    assert!(text.contains("1 passed, 0 failed"), "{text}");
+}
+
+#[test]
 fn compiled_tests_run_the_properties_contracts_generate() {
     let scratch = Scratch::new("compiled-property");
     let file = scratch.write(
@@ -750,6 +797,59 @@ fn a_file_the_backend_refuses_says_so_rather_than_that_it_has_no_tests() {
     );
 }
 
+/// A handler's `finally` block has to run on every exit from the handled
+/// block, and the compiled backend has no cleanup frame for it. It used to
+/// drop the block silently and let a test that depends on cleanup fail as a
+/// mysterious assertion; now it refuses the handler by name.
+#[test]
+fn a_compiled_handler_finally_is_refused_rather_than_dropped() {
+    let scratch = Scratch::new("compiled-finally");
+    let file = scratch.write(
+        "finally.deed",
+        "module a\n\n\
+         effect Audit {\n    fn mark() -> ()\n    fn count() -> Int\n}\n\n\
+         handler Counter implements Audit {\n\
+         \x20   state n: Int\n\
+         \x20   fn mark() -> () { n = n + 1 }\n\
+         \x20   fn count() -> Int { n }\n}\n\n\
+         effect E { fn get() -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   state x: Int\n\
+         \x20   fn get() -> Int { x }\n\
+         \x20   finally { Audit.mark() }\n}\n\n\
+         fn answer() -> Int {\n\
+         \x20   with Counter { n: 0 } {\n\
+         \x20       with H { x: 5 } {\n\
+         \x20           let _v = E.get()\n\
+         \x20           ()\n\
+         \x20       }\n\
+         \x20       Audit.count()\n\
+         \x20   }\n\
+         }\n\n\
+         test \"the cleanup ran\" {\n    assert answer() == 1\n}\n",
+    );
+
+    let interpreted = run(&["test", file.to_str().unwrap()]);
+    assert_eq!(
+        code(&interpreted),
+        0,
+        "{}{}",
+        stdout(&interpreted),
+        stderr(&interpreted)
+    );
+
+    let compiled = run(&["test", "--compiled", file.to_str().unwrap()]);
+    let text = stdout(&compiled);
+    assert!(
+        text.contains("not compiled"),
+        "a refused finally block must be named:\n{text}"
+    );
+    assert!(
+        text.contains("finally"),
+        "the refusal should say what was not lowered:\n{text}"
+    );
+}
+
 #[test]
 fn obligations_are_reported_with_their_tier() {
     let output = run(&["check", RUNNABLE, "--obligations"]);
@@ -778,6 +878,27 @@ fn errors_exit_with_one() {
     let output = run(&["check", file.to_str().unwrap()]);
     assert_eq!(code(&output), 1);
     assert!(stdout(&output).contains("2 errors, 0 warnings"));
+}
+
+/// `--format json` promises one JSON object a line for every diagnostic.
+/// Manifest diagnostics were printed with the human renderer regardless of
+/// the format, putting raw text into a JSON stream.
+#[test]
+fn manifest_diagnostics_respect_the_json_format() {
+    let scratch = Scratch::new("manifest-json");
+    let file = scratch.write("main.deed", "module main\n\nfn f() -> Int { 0 }\n");
+    scratch.write("deed.manifest", "bogus directive\n");
+
+    let output = run(&["check", file.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    let text = stdout(&output);
+    assert!(text.contains("\"kind\":\"diagnostic\""), "{text}");
+    assert!(text.contains("DEED7001"), "{text}");
+    assert!(
+        text.lines()
+            .all(|line| line.starts_with('{') && line.ends_with('}')),
+        "not every line is JSON:\n{text}"
+    );
 }
 
 #[test]
@@ -885,7 +1006,43 @@ fn json_obligations_are_distinguishable_from_diagnostics() {
     assert!(text.contains("\"tier\":\"proven\""), "{text}");
 }
 
+#[test]
+fn json_timings_are_emitted_when_asked_for() {
+    let output = run(&["check", "--format=json", "--timings", EXAMPLE]);
+    assert_eq!(code(&output), 0);
+
+    let text = stdout(&output);
+    let timings = text
+        .lines()
+        .find(|line| line.starts_with("{\"kind\":\"timings\""))
+        .unwrap_or_else(|| panic!("no timings object in {text}"));
+    assert!(timings.contains("\"lex_ms\""), "{timings}");
+    assert!(timings.contains("\"typeck_ms\""), "{timings}");
+    assert!(timings.ends_with('}'), "{timings}");
+}
+
 // -- paths -----------------------------------------------------------------
+
+#[test]
+fn the_same_file_in_two_spellings_is_checked_once() {
+    let scratch = Scratch::new("spellings");
+    let direct = scratch.write("a.deed", "module a\n\nfn f() -> Int { 1 }\n");
+    let indirect = scratch.path().join(".").join("a.deed");
+
+    let output = run(&[
+        "check",
+        direct.to_str().unwrap(),
+        indirect.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code(&output),
+        0,
+        "one file named two ways is not two modules: {}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(!stdout(&output).contains("DEED3012"), "{}", stdout(&output));
+}
 
 #[test]
 fn a_directory_is_searched_for_deed_files() {
@@ -1272,6 +1429,45 @@ fn a_test_block_the_backend_cannot_lower_is_named_along_with_the_reason() {
     );
 }
 
+/// `deed doc` checks the named module in the same resolved set as `deed
+/// check`. It used to check only the named file, reporting DEED3007 for an
+/// imported sibling that `deed check` found, and printing the stderr error
+/// while still exiting 0.
+#[test]
+fn doc_resolves_imports_before_checking() {
+    let scratch = Scratch::new("doc-imports");
+    let library = scratch.write(
+        "app/lib.deed",
+        "module app/lib\n\nfn double(n: Int) -> Int { n + n }\n",
+    );
+    let main = scratch.write(
+        "app/main.deed",
+        "module app/main\n\n\
+         use app/lib.{double}\n\n\
+         fn four() -> Int { double(2) }\n\n\
+         test \"doc uses imports\" { assert four() == 4 }\n",
+    );
+
+    let output = run(&["doc", main.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        !stderr(&output).contains("DEED3007"),
+        "the imported sibling should resolve:\n{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("# `app/main`"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stdout(&output).contains("# `app/lib`"),
+        "an imported context module is not a requested page:\n{}",
+        stdout(&output)
+    );
+    assert!(library.exists());
+}
+
 #[test]
 fn check_does_not_run_tests() {
     let scratch = Scratch::new("check-only");
@@ -1521,6 +1717,87 @@ fn running_something_with_no_main_is_a_usage_error() {
     let output = run(&["run", file.to_str().unwrap()]);
     assert_eq!(code(&output), 2);
     assert!(stderr(&output).contains("no `main`"));
+}
+
+/// A `main` returning `Result<(), String>` reports failure by returning
+/// `err(message)`. Both backends used to ignore that value, print nothing and
+/// exit 0, so a program whose `?` propagated an error looked like success.
+#[test]
+fn run_reports_an_error_returned_by_main() {
+    let scratch = Scratch::new("main-result");
+    let failing = scratch.write(
+        "failing.deed",
+        "module a\n\n\
+         fn main(sys: System) -> Result<(), String> {\n\
+         \x20   err(\"something failed\")\n\
+         }\n",
+    );
+    let passing = scratch.write(
+        "passing.deed",
+        "module a\n\n\
+         fn main(sys: System) -> Result<(), String> {\n\
+         \x20   ok(())\n\
+         }\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.clone());
+        args.push(failing.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{}{}", stdout(&output), stderr(&output));
+        let text = stdout(&output);
+        assert!(text.contains("something failed"), "{text}");
+
+        let mut args = vec!["run"];
+        args.extend(flags);
+        args.push(passing.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    }
+}
+
+/// The runner hands `main` the one `System` capability. A parameter declared
+/// `Int` used to receive that capability: the interpreter stopped inside a
+/// checked file with a "check has a hole" message, and the compiled backend
+/// passed a capability handle into arithmetic. `main` may take no parameters
+/// or one `System`.
+#[test]
+fn run_refuses_main_parameters_that_are_not_a_system() {
+    let scratch = Scratch::new("main-signature");
+    let bad = [
+        ("int.deed", "module a\n\nfn main(n: Int) -> Int { n + 1 }\n"),
+        (
+            "two.deed",
+            "module a\n\nfn main(sys: System, n: Int) -> Int { n }\n",
+        ),
+        (
+            "string.deed",
+            "module a\n\nfn main(s: String) -> Int { 0 }\n",
+        ),
+    ];
+    for (name, source) in bad {
+        let file = scratch.write(name, source);
+        for flags in [vec![], vec!["--compiled"]] {
+            let mut args = vec!["run"];
+            args.extend(flags);
+            args.push(file.to_str().unwrap());
+            let output = run(&args);
+            assert_eq!(code(&output), 2, "{}{}", stdout(&output), stderr(&output));
+            let text = stderr(&output);
+            assert!(text.contains("`main`"), "{text}");
+            assert!(text.contains("System"), "{text}");
+        }
+    }
+
+    let good = scratch.write("ok.deed", "module a\n\nfn main(sys: System) -> () {}\n");
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags);
+        args.push(good.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    }
 }
 
 #[test]
@@ -2653,6 +2930,35 @@ fn component_build_writes_wasm_and_wit() {
     assert!(wit.contains("bool"), "{wit}");
 }
 
+/// An instantiated generic record has type arguments in its MIR layout name.
+/// Those are not WIT identifier characters and its single variant is the bare
+/// record name, so it must not be printed as a `variant` or with `Pair<...>`.
+#[test]
+fn component_build_spells_instantiated_generic_types_as_valid_wit() {
+    let scratch = Scratch::new("component-generic-record");
+    let source = scratch.write(
+        "generic_record.deed",
+        "module generic_record\n\n\
+         record Pair<A, B> {\n\
+         \x20   left: A,\n\
+         \x20   right: B,\n\
+         }\n\n\
+         fn keep(p: Pair<Int, String>) -> Pair<Int, String> { p }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+    let wit = std::fs::read_to_string(scratch.path().join("generic_record.wit")).unwrap();
+    assert!(wit.contains("record pair-int-str {"), "{wit}");
+    assert!(
+        wit.contains("export keep: func(p0: pair-int-str) -> pair-int-str;"),
+        "{wit}"
+    );
+    assert!(!wit.contains("variant pair-int-str"), "{wit}");
+    assert!(!wit.contains('<'), "{wit}");
+}
+
 /// And a component binary, for a module whose exports need no adapters.
 ///
 /// The core module above is still written and still a core module: what a
@@ -2879,6 +3185,58 @@ fn component_build_does_not_export_tests() {
     assert!(!wit.contains("two plus two"), "{wit}");
 }
 
+/// Closures a module uses internally are lowered to synthetic MIR functions,
+/// but they are not part of the module's exports. A component's WIT world and
+/// lifted exports must name only functions the module actually declares.
+#[test]
+fn component_build_exports_only_declared_functions() {
+    let scratch = Scratch::new("component-closures");
+    let source = scratch.write(
+        "internal.deed",
+        "module internal\n\n\
+         fn add_one() -> Int {\n\
+         \x20   let step = |x: Int| x + 1\n\
+         \x20   step(1)\n\
+         }\n\n\
+         fn echo(n: Int) -> Int { n }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+    let text = stdout(&output);
+    let wit = std::fs::read_to_string(scratch.path().join("internal.wit")).unwrap();
+    assert!(wit.contains("export add-one"), "{wit}");
+    assert!(wit.contains("export echo"), "{wit}");
+    assert!(!wit.contains("closure"), "{wit}");
+    assert!(
+        scratch.path().join("internal.component.wasm").exists(),
+        "an internal closure must not stop the component binary: {text}"
+    );
+}
+
+/// A generic function has no single WIT export, and its monomorphized copies
+/// are not WIT identifiers. Building a component names it and writes nothing.
+#[test]
+fn component_build_refuses_a_generic_export() {
+    let scratch = Scratch::new("component-generic");
+    let source = scratch.write(
+        "generic.deed",
+        "module generic\n\n\
+         fn identity<T>(x: T) -> T { x }\n\n\
+         fn echo(n: Int) -> Int { identity(n) }\n",
+    );
+
+    let output = run(&["build", "--component", source.to_str().unwrap()]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.contains("`identity`"), "{text}");
+    assert!(text.contains("generic"), "{text}");
+    assert!(!scratch.path().join("generic.wasm").exists());
+    assert!(!scratch.path().join("generic.wit").exists());
+}
+
 // -- lock files: provenance, offline verification, and reproducibility -----
 
 /// `deed build --lock <path>` writes a lock file listing every input.
@@ -2937,6 +3295,39 @@ fn locked_build_passes_when_inputs_match() {
         lock_path.to_str().unwrap(),
     ]);
     assert_eq!(code(&verify_output), 0, "{}", stderr(&verify_output));
+}
+
+/// A lock file is the complete list of inputs. Checking against it with an
+/// extra file on the command line has to refuse: every locked file still has
+/// the same hash, but this build has an input the lock file never recorded.
+#[test]
+fn locked_build_refuses_an_input_that_is_not_in_the_lock_file() {
+    let scratch = Scratch::new("lock-extra");
+    let one = scratch.write("one.deed", "module one\n\nfn f() -> Int { 0 }\n");
+    let two = scratch.write("two.deed", "module two\n\nfn g() -> Int { 0 }\n");
+    let lock_path = scratch.path().join("one.lock");
+
+    let write_output = run(&[
+        "check",
+        one.to_str().unwrap(),
+        "--lock",
+        lock_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&write_output), 0, "{}", stderr(&write_output));
+
+    let verify_output = run(&[
+        "check",
+        one.to_str().unwrap(),
+        two.to_str().unwrap(),
+        "--locked",
+        lock_path.to_str().unwrap(),
+    ]);
+    assert_ne!(code(&verify_output), 0, "an unlocked input must be refused");
+    let text = stderr(&verify_output);
+    assert!(
+        text.contains("not listed in the lock file"),
+        "the refusal should name the missing lock entry:\n{text}"
+    );
 }
 
 /// `deed check --locked <path>` refuses when a source file has been modified.
@@ -3156,6 +3547,26 @@ fn a_module_declared_in_a_manifest_is_fetched_and_checked() {
     );
 }
 
+/// A `file://` manifest URL is a URI. It has percent-encoded spaces and, on
+/// Windows, a leading slash before the drive letter; reading it as a path by
+/// stripping `file://` failed on both.
+#[test]
+fn a_file_url_in_a_manifest_is_decoded_as_a_uri() {
+    let scratch = Scratch::new("fetched-file-uri");
+    let cache = scratch.path().join("cache");
+    let library = "module far/away\n\nfn answer() -> Int { 42 }\n";
+    let published = scratch.write("dir with space/published.deed", library);
+    let uri = deed_lsp::uri::from_path(&published);
+    let app = fetching(&scratch, &uri, &digest_of(library));
+    let app = app.to_str().unwrap();
+
+    let output = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
 /// A server that answers a fixed number of requests and then stops.
 ///
 /// Bound to `127.0.0.1` on a port the operating system picks, so this reaches
@@ -3254,6 +3665,22 @@ fn digest_of(bytes: &str) -> String {
     deed_fetch::sha256::hex(&deed_fetch::sha256::sha256(bytes.as_bytes()))
 }
 
+fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|part| part.to_str()) == Some(name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find_file_named(&path, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// The whole point of the directive: bytes that are not on this machine yet.
 ///
 /// And then the second half of it, which is that they only travel once. The
@@ -3284,6 +3711,44 @@ fn a_module_is_fetched_over_the_network_once_and_cached_after() {
         1,
         "a cached module should not have gone over the network again"
     );
+}
+
+/// A cache entry is trusted only while its bytes still match the digest in
+/// its name. Corrupting it is a cache miss: the module is fetched again and
+/// the cache repaired, never compiled under a hash it does not have.
+#[test]
+fn a_corrupt_cache_entry_is_not_compiled_under_its_hash() {
+    let scratch = Scratch::new("fetched-corrupt-cache");
+    let cache = scratch.path().join("cache");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{LIBRARY}",
+        LIBRARY.len()
+    );
+    let server = Serving::with(&[&response, &response]);
+    let digest = digest_of(LIBRARY);
+    let app = fetching(&scratch, &server.url("/away.deed"), &digest);
+    let app = app.to_str().unwrap();
+
+    let first = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&first.stdout).to_string()
+        + &String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{text}");
+    assert_eq!(server.asked(), 1);
+
+    let cached = find_file_named(&cache, &digest).expect("the cache entry should exist");
+    std::fs::write(&cached, "module far/away\n\nfn answer() -> Int { 99 }\n").unwrap();
+
+    let repaired = run_caching_in(&cache, &["test", app]);
+    let text = String::from_utf8_lossy(&repaired.stdout).to_string()
+        + &String::from_utf8_lossy(&repaired.stderr);
+    assert!(repaired.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert_eq!(
+        server.asked(),
+        2,
+        "a mismatched cached entry should be fetched again"
+    );
+    assert_eq!(std::fs::read_to_string(&cached).unwrap(), LIBRARY);
 }
 
 /// A refusal is an answer too, and it is not source.

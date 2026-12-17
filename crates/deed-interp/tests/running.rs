@@ -1218,3 +1218,56 @@ fn a_where_clause_can_read_old_and_unchanged() {
         failure.unwrap_or_default()
     );
 }
+
+/// A `return` in a closure body returns from the closure. It used to unwind
+/// through the caller's frame and return the closure's value from the
+/// enclosing function instead.
+#[test]
+fn a_return_in_a_closure_returns_from_the_closure() {
+    expect_pass(
+        "\
+module a
+
+fn f() -> Int {
+    let g = || {
+        if true { return 5 }
+        9
+    }
+    let y = g()
+    y + 100
+}
+
+test \"closure return\" {
+    assert f() == 105
+}
+",
+    );
+}
+
+/// A closure with an early return keeps running its caller when it falls
+/// through, and a nested closure return only leaves the inner one.
+#[test]
+fn a_closure_that_falls_through_still_returns_to_its_caller() {
+    expect_pass(
+        "\
+module a
+
+fn f(flag: Bool) -> Int {
+    let g = || {
+        if flag { return 1 }
+        2
+    }
+    let y = g()
+    y * 10
+}
+
+test \"closure falls through\" {
+    assert f(false) == 20
+}
+
+test \"closure early return\" {
+    assert f(true) == 10
+}
+",
+    );
+}

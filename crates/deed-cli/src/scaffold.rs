@@ -40,6 +40,13 @@ pub fn check_name(name: &str) -> Result<(), String> {
             "`{name}` is a keyword, so it cannot be a module name: pick another word"
         ));
     }
+    if name == "main" {
+        return Err(
+            "`main` is already the name of the program file `deed new` writes, so the library \
+             and the program would overwrite each other: pick another word"
+                .to_string(),
+        );
+    }
     let lowercase: String = name.to_lowercase();
     if name != lowercase && lowercase.chars().all(acceptable) {
         return Err(format!(
@@ -156,6 +163,26 @@ mod tests {
     #[test]
     fn an_ordinary_name_is_accepted() {
         assert!(check_name("greeter_2").is_ok());
+    }
+
+    /// The program half is always `main.deed` with `module main`. A library
+    /// named `main` would share that filename and module path, and one write
+    /// would replace the other.
+    #[test]
+    fn main_is_not_a_project_name() {
+        let message = check_name("main").unwrap_err();
+        assert!(
+            message.contains("main.deed") || message.contains("program file"),
+            "{message}"
+        );
+        assert_eq!(
+            files("main")
+                .iter()
+                .filter(|(name, _)| name == "main.deed")
+                .count(),
+            2,
+            "the two files share a name, which is what check_name refuses"
+        );
     }
 
     #[test]
