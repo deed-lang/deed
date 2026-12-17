@@ -1090,6 +1090,36 @@ fn broken_input_does_not_panic() {
     );
 }
 
+/// A function that hands itself to another function is still recursive: the
+/// other function can call the value it was given. Passing the name as a value
+/// used to be invisible to the call graph, so the cycle did not need
+/// `Diverge`.
+#[test]
+fn recursion_through_a_function_value_needs_diverge() {
+    let (sources, _, _, analysis) = analyse_source(
+        "module a\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   if n == 0 { 0 } else { apply(f, n - 1) }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &analysis.diagnostics);
+    assert!(
+        codes_of(&analysis.diagnostics).contains(&codes::UNDECLARED_EFFECT),
+        "{text}"
+    );
+    assert!(text.contains("`f` can reach itself"), "{text}");
+    assert!(text.contains("add `Diverge`"), "{text}");
+
+    // Handing a function over without a cycle back to its author stays legal.
+    analyse_ok(
+        "module a\n\n\
+         fn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\n\
+         fn double(n: Int) -> Int { n + n }\n\n\
+         fn f(n: Int) -> Int { apply(double, n) }\n",
+    );
+}
+
 #[test]
 fn rows_are_reported_for_inspection() {
     let (_, module, resolutions, analysis) = analyse_source(&with_ledger(
