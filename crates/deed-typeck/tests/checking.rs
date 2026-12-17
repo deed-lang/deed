@@ -2640,3 +2640,32 @@ fn expression_types_are_recorded() {
     let span = deed_diagnostics::Span::new(start, start + 5);
     assert_eq!(types.type_of(span), Some(&Ty::Int));
 }
+
+#[test]
+fn let_patterns_understand_imported_records_and_non_records() {
+    let deps = universe_of(&[
+        "module shapes\n\nrecord P { a: Int }\n",
+        "module other\n\neffect E { fn op() -> () }\n",
+    ]);
+    check_ok_in(
+        "module a\n\nuse shapes.{P}\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { a } = p\n\
+         \x20   a\n\
+         }\n",
+        &deps,
+    );
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse other.{E}\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   let E {} = n\n\
+         \x20   0\n\
+         }\n",
+        &deps,
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::REFUTABLE_LET),
+        "{text}"
+    );
+}

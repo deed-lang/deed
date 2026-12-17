@@ -5147,13 +5147,9 @@ impl<'a> Checker<'a> {
                     return false;
                 }
                 match self.def_of(only) {
-                    Some(def) => match self.resolutions.def(def).kind {
-                        DefKind::Local => true,
-                        // A bare variant is refutable, and anything else a
-                        // path resolved to is diagnosed by an earlier pass.
-                        DefKind::Variant => false,
-                        _ => true,
-                    },
+                    // A bare variant is refutable, and anything else a path
+                    // resolved to is diagnosed by an earlier pass.
+                    Some(def) => self.resolutions.def(def).kind != DefKind::Variant,
                     None => true,
                 }
             }
