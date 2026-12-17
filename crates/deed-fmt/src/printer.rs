@@ -203,6 +203,12 @@ impl Printer<'_> {
             // A comment with a blank line after it was not written about the
             // item below it, so the gap stays and the attachment does not.
             self.maybe_blank_before(item.span().start);
+            // Comments inside this item are measured from the item itself, not
+            // from the previous item. The blank line the formatter always puts
+            // between items would otherwise look like a blank line the author
+            // wrote inside this item's first `{`, and running the formatter a
+            // second time would insert another one.
+            self.last_end = item.span().start;
             self.item(item);
             self.last_end = item.span().end;
         }
