@@ -131,8 +131,16 @@ pub fn resolve_new(root: &Path, name: &str) -> Result<PathBuf, Refused> {
         // Something is there and it points out of the directory. A symlink is
         // the way this happens and it is the reason the check exists.
         Ok(_) => Err(Refused::Outside),
-        // Nothing is there, which is the ordinary case for a new file.
-        Err(_) => Ok(joined),
+        // Canonicalize also fails for a dangling symlink, because its target
+        // does not exist. Writing through such a symlink creates the target,
+        // and if it points outside the root that is a write outside the
+        // sandbox. Anything that is a symlink and cannot be resolved is
+        // refused rather than trusted.
+        Err(_) => match std::fs::symlink_metadata(&joined) {
+            Ok(metadata) if metadata.file_type().is_symlink() => Err(Refused::Outside),
+            // Nothing is there, which is the ordinary case for a new file.
+            _ => Ok(joined),
+        },
     }
 }
 
@@ -267,6 +275,27 @@ mod tests {
         std::fs::remove_dir_all(outside).ok();
     }
 
+    #[test]
+    fn writing_through_a_dangling_symlink_is_refused() {
+        // A symlink whose target does not exist yet used to fall through the
+        // `canonicalize` error to `Ok(joined)`, and the write that followed
+        // created the target wherever the link pointed. Symlink creation is
+        // privileged on some Windows configurations, so skip honestly there.
+        let Some((dir, outside)) = dangling_symlink_escape("dangling") else {
+            return;
+        };
+
+        let root = root(&dir).unwrap();
+        assert_eq!(resolve_new(&root, "escape"), Err(Refused::Outside));
+        assert!(
+            !outside.exists(),
+            "resolution must not create or accept the outside target"
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(outside).ok();
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -275,6 +304,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("deed-sandbox-{tag}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A directory containing a symlink to a path that does not exist yet, if
+    /// the platform allows making one.
+    fn dangling_symlink_escape(tag: &str) -> Option<(PathBuf, PathBuf)> {
+        let dir = scratch(tag);
+        let outside = scratch(&format!("{tag}-outside")).join("not-yet.txt");
+        let link = dir.join("escape");
+
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+
+        if made {
+            Some((dir, outside))
+        } else {
+            std::fs::remove_dir_all(dir).ok();
+            if let Some(parent) = outside.parent() {
+                std::fs::remove_dir_all(parent).ok();
+            }
+            None
+        }
     }
 
     /// A directory containing a symlink to somewhere outside it, if the
