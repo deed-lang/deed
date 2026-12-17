@@ -793,10 +793,23 @@ fn build_component(
             continue;
         }
 
+        // The module's own declared functions are the public interface. The
+        // MIR also holds functions that were synthesized while lowering
+        // (closures, handler operations, monomorphized copies), and those are
+        // implementation details with names that are not valid WIT and are
+        // not callable from a component at all.
+        let exports = match component_exports(checked, &lowered) {
+            Ok(exports) => exports,
+            Err(why) => {
+                writeln!(out, "{}: {why}", path.display())?;
+                continue;
+            }
+        };
+
         // Step 3: Check every function signature for types that have no
         // world-level counterpart in WIT.
         let mut refused = false;
-        for function in &lowered.functions {
+        for function in &exports {
             for (i, param_ty) in function.params.iter().enumerate() {
                 if let Some(why) = wit_incompatible(param_ty, &lowered) {
                     writeln!(
@@ -834,7 +847,7 @@ fn build_component(
 
         // Step 5: Generate the WIT world.
         let module_name = component_name(&checked.module);
-        let wit = generate_wit(&module_name, &lowered);
+        let wit = generate_wit(&module_name, &lowered, &exports);
 
         // Step 6: Write both files.
         let wasm_target = path.with_extension("wasm");
@@ -849,7 +862,7 @@ fn build_component(
         // module above is written either way and is what `deed build` writes;
         // the one inside the component is that module with the adapters
         // appended, so every function it had is there under the name it had.
-        match lift_all(&lowered) {
+        match lift_all(&lowered, &exports) {
             Ok(crossings) => {
                 let mut inside = module.clone();
                 let named: Vec<deed_codegen::adapter::Crossing<'_>> = crossings
@@ -922,9 +935,46 @@ type Crossings = Vec<(
     Option<deed_codegen::adapter::Cross>,
 )>;
 
-fn lift_all(program: &deed_mir::Program) -> Result<Crossings, String> {
+/// The declared functions a component exports, in declaration order.
+///
+/// A generic declaration has no one signature to export and WIT has no
+/// type parameters on a function export, so it is refused by name rather than
+/// leaving its monomorphized copies to appear as nonsense exports.
+fn component_exports<'a>(
+    checked: &Checked,
+    program: &'a deed_mir::Program,
+) -> Result<Vec<&'a deed_mir::Function>, String> {
+    let mut exports = Vec::new();
+    for item in &checked.module.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        let name = function.sig.name.name.as_str();
+        if name == "main" {
+            continue;
+        }
+        if !function.sig.generics.is_empty() {
+            return Err(format!(
+                "`{name}` is generic, and a component export cannot be generic: a WIT \
+                 function has no type parameters"
+            ));
+        }
+        let lowered = program
+            .functions
+            .iter()
+            .find(|candidate| candidate.name == name)
+            .ok_or_else(|| format!("`{name}` was not lowered for the component"))?;
+        exports.push(lowered);
+    }
+    Ok(exports)
+}
+
+fn lift_all(
+    program: &deed_mir::Program,
+    functions: &[&deed_mir::Function],
+) -> Result<Crossings, String> {
     let mut lifted = Vec::new();
-    for function in &program.functions {
+    for function in functions {
         let mut params = Vec::new();
         for (at, param) in function.params.iter().enumerate() {
             params.push(crossing(param).ok_or_else(|| {
@@ -1027,7 +1077,11 @@ fn component_name(module: &deed_ast::Module) -> String {
 /// Every function the module declares (excluding `main`, which was already
 /// refused) becomes an export in the `component` world. Record and choice
 /// types that appear in signatures are declared before the world.
-fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
+fn generate_wit(
+    module_name: &str,
+    program: &deed_mir::Program,
+    functions: &[&deed_mir::Function],
+) -> String {
     let mut out = String::new();
 
     // Package declaration.
@@ -1037,7 +1091,7 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
     // Collect layouts that appear in any function signature, in the order
     // they are first encountered, so the output is deterministic.
     let mut needed: Vec<deed_mir::LayoutId> = Vec::new();
-    for function in &program.functions {
+    for function in functions {
         for ty in function.params.iter().chain(std::iter::once(&function.ret)) {
             collect_layouts(ty, program, &mut needed);
         }
@@ -1110,7 +1164,7 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
     for (namespace, operation, _, _) in deed_codegen::escaping_operations(program) {
         let _ = writeln!(out, "    import {namespace}.{operation};");
     }
-    for function in &program.functions {
+    for function in functions {
         // Synthetic parameter names: WIT requires names, but the MIR does not
         // preserve them. `p0`, `p1`, ... are unambiguous and stable.
         let params: Vec<String> = function
@@ -3091,6 +3145,10 @@ mod component_tests {
     use super::*;
     use deed_mir::{Field, Function, Layout, Program, Ty, Variant};
 
+    fn all_functions(program: &Program) -> Vec<&Function> {
+        program.functions.iter().collect()
+    }
+
     fn record(name: &str, fields: Vec<(&str, Ty)>) -> Layout {
         Layout {
             name: name.to_string(),
@@ -3206,7 +3264,7 @@ mod component_tests {
         assert_eq!(needed, [inner, outcome, outer]);
 
         assert_eq!(
-            generate_wit("demo-module", &program),
+            generate_wit("demo-module", &program, &all_functions(&program)),
             concat!(
                 "package deed:demo-module;\n",
                 "\n",
@@ -3258,7 +3316,7 @@ mod component_tests {
         ));
 
         assert_eq!(
-            generate_wit("solo", &program),
+            generate_wit("solo", &program, &all_functions(&program)),
             concat!(
                 "package deed:solo;\n",
                 "\n",
@@ -3300,7 +3358,7 @@ mod component_tests {
         program.add_function(pick);
 
         assert_eq!(
-            generate_wit("guess", &program),
+            generate_wit("guess", &program, &all_functions(&program)),
             concat!(
                 "package deed:guess;\n",
                 "\n",
@@ -3335,7 +3393,7 @@ mod component_tests {
         };
         program.add_function(pick);
 
-        let wit = generate_wit("guess", &program);
+        let wit = generate_wit("guess", &program, &all_functions(&program));
         assert!(
             wit.contains("    import wasi:random/random.roll;\n"),
             "{wit}"
