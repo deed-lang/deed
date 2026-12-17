@@ -302,11 +302,11 @@ fn every_test_block_the_backend_skips_says_which_one_and_why() {
 /// longer does, which is the regression the file exists to catch, and neither
 /// should arrive as a silently smaller `passed` count.
 #[test]
-fn the_corpus_has_four_test_blocks_the_backend_cannot_lower() {
+fn the_corpus_has_three_test_blocks_the_backend_cannot_lower() {
     let skipped = skipped_test_blocks();
     assert_eq!(
         skipped.len(),
-        4,
+        3,
         "the number of skipped test blocks changed:\n{}",
         skipped.join("\n")
     );
