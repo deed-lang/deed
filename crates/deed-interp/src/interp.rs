@@ -2696,7 +2696,14 @@ impl<'a> Interp<'a> {
             .and_then(|()| self.eval(body));
         self.frames.pop();
         self.current = caller;
-        result
+        // A `return` inside the closure returns from the closure, not from
+        // whichever function happens to be evaluating the call. Letting the
+        // signal escape turned `let y = g(); y + 100` into the outer function
+        // returning the closure's value, which a compiled build did not do.
+        match result {
+            Ok(value) | Err(Signal::Return(value)) => Ok(value),
+            Err(other) => Err(other),
+        }
     }
 
     fn call(
