@@ -746,4 +746,11 @@ pub static PAGES: &[Page] = &[
         example: Some("module a\n\nfn twice(n: Int) -> Int { n + n }\n\nfn answer() -> Int {\n    let f = twice\n    hash(f)\n}\n"),
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
+    Page {
+        code: "DEED4041",
+        name: "DUPLICATE_PATTERN_FIELD",
+        text: "A record or variant pattern that names the same field twice.\n\nA pattern is how a value is taken apart, and naming one field twice leaves\ntwo binders or two nested patterns for one field. The interpreter bound\nboth from the same value and the compiled backend lowered both reads, so\nthe program had an ambiguous answer the checker never mentioned. Each\nfield is matched once.",
+        example: Some("module a\n\nrecord P { a: Int, b: Int }\n\nfn f(p: P) -> Int {\n    match p {\n        P { a: x, a: y } => x + y,\n    }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
 ];
