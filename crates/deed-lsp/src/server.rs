@@ -1311,17 +1311,16 @@ impl Server {
             .unwrap_or_else(|| "fn".to_string());
 
         // Built a piece at a time because the protocol points at a parameter
-        // by offset into the label, and counting those afterwards would mean
-        // parsing back what was just written.
+        // by offset into the label, and the offsets count UTF-16 code units.
         let mut label = format!("{name}(");
         let mut ranges = Vec::new();
         for (index, param) in params.iter().enumerate() {
             if index > 0 {
                 label.push_str(", ");
             }
-            let start = label.chars().count();
+            let start = label.encode_utf16().count();
             label.push_str(&checked.types.bare(param));
-            ranges.push((start, label.chars().count()));
+            ranges.push((start, label.encode_utf16().count()));
         }
         label.push(')');
         if let FnRow::Declared(entries) = row

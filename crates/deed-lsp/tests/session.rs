@@ -4222,6 +4222,56 @@ fn a_parenthesis_inside_a_string_does_not_open_a_call() {
 }
 
 #[test]
+fn parameter_offsets_count_utf16_code_units() {
+    let source = "module a\n\n\
+         record \u{10400} { n: Int }\n\n\
+         fn take(value: \u{10400}, extra: Int) -> Int {\n\
+         \x20   value.n + extra\n\
+         }\n\n\
+         fn go() -> Int {\n\
+         \x20   take(\u{10400} { n: 1 }, 2)\n\
+         }\n";
+    let sent = session(&[
+        request(1, "initialize"),
+        did_open(URI, source),
+        signature_help(2, URI, 9, 9),
+    ]);
+    let reply = sent
+        .iter()
+        .find(|m| m.at(&["id"]).and_then(Json::as_i64) == Some(2))
+        .expect("signature reply");
+    let signature = reply
+        .at(&["result", "signatures"])
+        .and_then(Json::as_array)
+        .and_then(|items| items.first())
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    assert_eq!(
+        signature.get("label").and_then(Json::as_str),
+        Some("take(\u{10400}, Int) -> Int"),
+        "{reply:?}"
+    );
+    let parameters = signature
+        .at(&["parameters"])
+        .and_then(Json::as_array)
+        .unwrap_or_else(|| panic!("{reply:?}"));
+    let offsets: Vec<Vec<i64>> = parameters
+        .iter()
+        .map(|parameter| {
+            parameter
+                .get("label")
+                .and_then(Json::as_array)
+                .unwrap()
+                .iter()
+                .filter_map(Json::as_i64)
+                .collect()
+        })
+        .collect();
+    // `\u{10400}` is two UTF-16 code units, so the first parameter ends at 7
+    // and the second starts at 9.
+    assert_eq!(offsets, vec![vec![5, 7], vec![9, 12]], "{reply:?}");
+}
+
+#[test]
 fn the_server_says_it_answers_signature_help() {
     let sent = session(&[request(1, "initialize")]);
     let triggers = sent[0]
