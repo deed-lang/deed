@@ -243,3 +243,12 @@ pub const NOT_HASHABLE: &str = "DEED4032";
 /// be taken apart with `let`; a choice variant, a `Result`, a literal or a
 /// boolean needs a `match`.
 pub const REFUTABLE_LET: &str = "DEED4033";
+
+/// A record or variant pattern that names the same field twice.
+///
+/// A pattern is how a value is taken apart, and naming one field twice leaves
+/// two binders or two nested patterns for one field. The interpreter bound
+/// both from the same value and the compiled backend lowered both reads, so
+/// the program had an ambiguous answer the checker never mentioned. Each
+/// field is matched once.
+pub const DUPLICATE_PATTERN_FIELD: &str = "DEED4041";

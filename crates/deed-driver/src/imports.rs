@@ -49,6 +49,18 @@ pub(crate) fn attach_fixes(
     let start = line_start(source, first.span.start);
     let mut end = line_end(source, last.span.end);
     let block = Span::new(start, end);
+    // The repair replaces whole lines. If another declaration shares one of
+    // those lines (`module a use dep.{spare}`), rewriting the line would take
+    // that declaration with it, so leave the import alone rather than guess.
+    if !source[start as usize..first.span.start as usize]
+        .trim()
+        .is_empty()
+        || !source[last.span.end as usize..end as usize]
+            .trim()
+            .is_empty()
+    {
+        return;
+    }
     if trivia
         .iter()
         .any(|comment| block.contains(comment.span.start))
