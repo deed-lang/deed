@@ -1973,9 +1973,7 @@ fn main_signature_problem(checked: &Checked) -> Option<String> {
     if is_system {
         None
     } else {
-        Some(format!(
-            "`main`'s only parameter must be `System`, and this one is not"
-        ))
+        Some("`main`'s only parameter must be `System`, and this one is not".to_string())
     }
 }
 
@@ -3517,6 +3515,26 @@ mod compiled_tests {
             Some(deed_interp::Value::List(std::rc::Rc::new(vec![
                 deed_interp::Value::Int(7),
             ])))
+        );
+    }
+}
+
+#[cfg(test)]
+mod main_signature_tests {
+    use super::*;
+
+    #[test]
+    fn a_parameterized_system_is_not_a_system() {
+        let mut sources = SourceMap::new();
+        let checked = deed_driver::check_text(
+            &mut sources,
+            "test.deed",
+            "module a\n\nfn main(sys: System<Int>) -> Int { 0 }\n",
+        );
+        let problem = main_signature_problem(&checked).expect("this is not System");
+        assert!(
+            problem.contains("only parameter must be `System`"),
+            "{problem}"
         );
     }
 }
