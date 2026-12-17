@@ -550,6 +550,12 @@ fn programs() -> Vec<Agreed> {
             expect: 11,
         },
         Agreed {
+            name: "a closure that installs a handler over a captured local",
+            source: "module a\n\neffect Ask {\n    fn get() -> Int\n}\n\nhandler Fixed implements Ask {\n    state n: Int\n\n    fn get() -> Int { n }\n}\n\nfn answer() -> Int {\n    let k = 7\n    let step = || with Fixed { n: k } { Ask.get() }\n    step()\n}\n\ntest \"a closure captures through a with block\" {\n    assert answer() == 7\n}\n",
+            call: "answer",
+            expect: 7,
+        },
+        Agreed {
             name: "a match on a choice",
             source: "module a\n\nchoice Tone {\n    Plain,\n    Loud,\n}\n\nfn weight(tone: Tone) -> Int {\n    match tone {\n        Plain => 1,\n        Loud => 10,\n    }\n}\n\nfn answer() -> Int { weight(Loud) }\n\ntest \"each variant answers for itself\" {\n    assert weight(Plain) == 1\n    assert answer() == 10\n}\n",
             call: "answer",
