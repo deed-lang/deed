@@ -3408,16 +3408,8 @@ impl<'a> Checker<'a> {
                 // says this path is a value without looking at `Color` as an
                 // expression at all.
                 if let Some(def) = self.resolutions.resolution(name.span) {
-                    match self.resolutions.def(def).kind {
-                        DefKind::Variant => return self.variant_ty(def),
-                        DefKind::Import
-                            if self.resolutions.import(def).is_some_and(|export| {
-                                export.kind == deed_resolve::ExportKind::Variant
-                            }) =>
-                        {
-                            return self.imported_value_ty(def, name);
-                        }
-                        _ => {}
+                    if self.resolutions.def(def).kind == DefKind::Variant {
+                        return self.variant_ty(def);
                     }
                 }
                 let receiver_ty = self.infer(receiver);

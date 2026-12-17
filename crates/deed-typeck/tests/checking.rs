@@ -2666,4 +2666,17 @@ fn a_qualified_variant_with_no_payload_is_a_value() {
         "expected a clean check:\n{}",
         rendered(&sources, &checked.diagnostics)
     );
+
+    let generic = universe_of(&["module boxes\n\nchoice Box<T> { Empty, Full { value: T } }\n"]);
+    check_ok_in(
+        "module a\n\nuse boxes.{Box}\n\n\
+         fn f() -> Box<Int> { Box.Empty }\n\n\
+         fn g(b: Box<Int>) -> Int {\n\
+         \x20   match b {\n\
+         \x20       Box.Empty => 0,\n\
+         \x20       Box.Full { value } => value,\n\
+         \x20   }\n\
+         }\n",
+        &generic,
+    );
 }
