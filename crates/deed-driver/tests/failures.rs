@@ -497,6 +497,22 @@ fn main() -> Int {\n\
 /// The other half of `a_proven_precondition_compiles_to_nothing` in
 /// `agreement.rs`: that one counts instructions, this one runs the thing.
 #[test]
+fn a_unit_field_initializer_is_still_evaluated() {
+    let source = "module a\n\n\
+record Box { u: (), n: Int }\n\n\
+fn positive(n: Int) -> () where n > 0, { () }\n\n\
+fn answer(n: Int) -> Int {\n\
+    let b = Box { u: positive(n), n: 7 }\n\
+    b.n\n\
+}\n";
+    let trap = stopped(source, "answer", &[Value::I64(0)]);
+    let Trap::Failed { code, .. } = trap else {
+        panic!("the compiled engine should have stopped, not {trap}");
+    };
+    assert_eq!(code, deed_interp::codes::PRECONDITION_FAILED);
+}
+
+#[test]
 fn a_proven_precondition_does_not_stop_the_program() {
     let source = "module a\n\n\
 fn halve(n: Int) -> Int\n\
