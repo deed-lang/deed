@@ -2756,10 +2756,10 @@ impl<'a> Parser<'a> {
         // alone and this is where the two are put together.
         if self.at(&TokenKind::Minus) && matches!(self.nth_kind(1), TokenKind::IntAtLimit) {
             let span = self.bump().span.to(self.bump().span);
-            return Expr::Int {
+            return self.parse_postfix_from(Expr::Int {
                 value: i64::MIN,
                 span,
-            };
+            });
         }
 
         let op = match self.kind() {
@@ -2784,8 +2784,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Expr {
-        let mut expr = self.parse_primary();
+        let expr = self.parse_primary();
+        self.parse_postfix_from(expr)
+    }
 
+    fn parse_postfix_from(&mut self, mut expr: Expr) -> Expr {
         loop {
             // Once the depth limit has been reported, the tokens left on the
             // line are not worth wrapping into a chain of calls and fields:
