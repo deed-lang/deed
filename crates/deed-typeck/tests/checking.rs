@@ -2675,3 +2675,17 @@ fn matches_on_records_lists_functions_and_unit_need_an_unfailable_arm() {
         check_ok(source);
     }
 }
+
+#[test]
+fn an_imported_record_pattern_can_cover_a_non_choice_match() {
+    let deps = universe_of(&["module other\n\nrecord P { a: Int }\n"]);
+    check_ok_in(
+        "module a\n\nuse other.{P}\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a } => a,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+}
