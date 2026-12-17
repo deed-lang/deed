@@ -3641,6 +3641,16 @@ impl<'a> Checker<'a> {
                 if self.resolutions.resolution(name.span).is_none() && expr.int_limit().is_some() {
                     return Ty::Int;
                 }
+                // A qualified variant with no payload (`Color.Red`) has its
+                // receiver spelled as a type name. Inferring the receiver
+                // first reported `Color` as a non-value; the resolved member
+                // says this path is a value without looking at `Color` as an
+                // expression at all.
+                if let Some(def) = self.resolutions.resolution(name.span)
+                    && self.resolutions.def(def).kind == DefKind::Variant
+                {
+                    return self.variant_ty(def);
+                }
                 let receiver_ty = self.infer(receiver);
                 // A resolved name here means the `.` was qualification, which
                 // name resolution already settled. Nothing to look up.
@@ -4345,12 +4355,31 @@ impl<'a> Checker<'a> {
     /// is the same answer `[]` gets for its element type: nothing was said, so
     /// nothing is claimed.
     fn variant_ty(&self, variant: DefId) -> Ty {
-        match self.resolutions.def(variant).parent {
-            Some(def) => Ty::Named {
-                def,
-                args: vec![Ty::Unknown; self.nominal_generics.get(&def).map_or(0, Vec::len)],
-            },
-            None => Ty::Unknown,
+        let Some(def) = self.resolutions.def(variant).parent else {
+            return Ty::Unknown;
+        };
+        // A variant reached as `Choice.Variant` on an imported choice has the
+        // import's definition as its parent, not a local nominal. Its type is
+        // the imported choice's external type, with unknown arguments when
+        // written bare.
+        if self.resolutions.def(def).kind == DefKind::Import {
+            let Some(module) = self.resolutions.import_module(def) else {
+                return Ty::Unknown;
+            };
+            let name = self.resolutions.def(def).name.clone();
+            let arity = match self.world.get(module, &name) {
+                Some(SurfaceItem::Choice { generics, .. }) => generics.len(),
+                _ => 0,
+            };
+            return Ty::External {
+                module: Rc::from(module),
+                name: Rc::from(name.as_str()),
+                args: vec![Ty::Unknown; arity],
+            };
+        }
+        Ty::Named {
+            def,
+            args: vec![Ty::Unknown; self.nominal_generics.get(&def).map_or(0, Vec::len)],
         }
     }
 
@@ -4920,6 +4949,12 @@ impl<'a> Checker<'a> {
                 }
                 DefKind::Variant => {
                     let parent = self.resolutions.def(def).parent;
+                    if let Some(parent) = parent
+                        && self.resolutions.def(parent).kind == DefKind::Import
+                        && let Some(ty) = self.imported_literal(def, fields, span)
+                    {
+                        return ty;
+                    }
                     let declared = parent
                         .and_then(|parent| self.types.nominal(parent))
                         .and_then(|nominal| match nominal {
@@ -5063,7 +5098,15 @@ impl<'a> Checker<'a> {
 
     /// A literal of a record or variant declared in another module.
     fn imported_literal(&mut self, def: DefId, fields: &'a [FieldInit], span: Span) -> Option<Ty> {
-        let module: Rc<str> = Rc::from(self.resolutions.import_module(def)?);
+        // A variant reached through an imported choice (`Color.Rgb { .. }`)
+        // has its own definition whose parent is the imported choice; the
+        // module is recorded on the parent rather than on the member.
+        let module: Rc<str> = Rc::from(self.resolutions.import_module(def).or_else(|| {
+            self.resolutions
+                .def(def)
+                .parent
+                .and_then(|parent| self.resolutions.import_module(parent))
+        })?);
         let name = self.resolutions.def(def).name.clone();
 
         match self.world.get(&module, &name)? {
@@ -6033,6 +6076,32 @@ impl<'a> Checker<'a> {
             }
             DefKind::Variant => {
                 let parent = data.parent?;
+                if let Some(module) = self.resolutions.import_module(parent) {
+                    let choice = &self.resolutions.def(parent).name;
+                    let SurfaceItem::Choice { variants, .. } = self.world.get(module, choice)?
+                    else {
+                        return None;
+                    };
+                    let variant = variants.iter().find(|variant| variant.name == last.name)?;
+                    let fields = variant.fields.as_ref().map(|fields| {
+                        fields
+                            .iter()
+                            .map(|(name, ty)| FieldTy {
+                                name: name.clone(),
+                                ty: ty.clone(),
+                                span: Span::at(0),
+                                file: None,
+                            })
+                            .collect()
+                    });
+                    return Some((
+                        PatternOwner::External {
+                            module: module.to_string(),
+                            name: choice.clone(),
+                        },
+                        fields,
+                    ));
+                }
                 Some((PatternOwner::Local(parent), self.variant_fields(def)))
             }
             DefKind::Import => {
