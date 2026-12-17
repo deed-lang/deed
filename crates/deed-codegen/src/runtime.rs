@@ -2002,6 +2002,14 @@ fn text_number(at: &mut Where<'_>) -> (Vec<ValType>, Vec<Ins>) {
             Ins::I32Eq,
             Ins::I32And,
         ]);
+        // Only one sign is allowed. Without this the `+` check ran after the
+        // `-` check had consumed its byte, so `-+5` was read as `-5`.
+        sign.extend([
+            Ins::LocalGet(NEGATIVE),
+            Ins::I32Const(0),
+            Ins::I32Eq,
+            Ins::I32And,
+        ]);
         let mut then = Vec::new();
         if mark {
             then.extend([Ins::I32Const(1), Ins::LocalSet(NEGATIVE)]);

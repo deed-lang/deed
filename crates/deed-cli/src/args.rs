@@ -291,7 +291,13 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
                 None => {
                     Err("`deed explain` needs a code, e.g. `deed explain DEED4025`".to_string())
                 }
-                Some(code) => Ok(Command::Explain(code)),
+                Some(code) if code == "-h" || code == "--help" => Ok(Command::Help),
+                Some(code) => match args.next() {
+                    Some(extra) => Err(format!(
+                        "`deed explain` takes one code, found `{extra}` as well as `{code}`"
+                    )),
+                    None => Ok(Command::Explain(code)),
+                },
             };
         }
         // One name and nothing else. Everything a project needs beyond the
@@ -300,6 +306,7 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
         "new" => {
             return match (args.next(), args.next()) {
                 (None, _) => Err("`deed new` needs a name, e.g. `deed new greeter`".to_string()),
+                (Some(name), _) if name == "-h" || name == "--help" => Ok(Command::Help),
                 (Some(_), Some(extra)) => Err(format!(
                     "`deed new` takes one name, found `{extra}` as well"
                 )),
@@ -438,6 +445,13 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
     if compiled && !matches!(mode, Mode::Run | Mode::Test) {
         return Err("`--compiled` is only valid with `deed run` or `deed test`".to_string());
     }
+    if compiled && runtime_profile {
+        return Err(
+            "`--profile-runtime` profiles the interpreter, so it cannot be combined with \
+             `--compiled`"
+                .to_string(),
+        );
+    }
 
     // A grant nothing will read is a grant somebody believes they made. `deed
     // check --allow` looks like it narrows what the check considers and it
@@ -460,6 +474,60 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
                     test of that environment"
                 .to_string(),
         );
+    }
+
+    // An option a mode never reads is a request the reader believes was
+    // answered. Refuse each one where it has no effect rather than accepting
+    // it silently.
+    let command = match mode {
+        Mode::Check => "check",
+        Mode::Test => "test",
+        Mode::Run => "run",
+        Mode::Fmt => "fmt",
+        Mode::Fix => "fix",
+        Mode::Build => "build",
+        Mode::Doc => "doc",
+    };
+    if component && mode != Mode::Build {
+        return Err(format!(
+            "`--component` is only valid with `deed build`, not `deed {command}`"
+        ));
+    }
+    if reuse && mode != Mode::Build {
+        return Err(format!(
+            "`--reuse` is only valid with `deed build`, not `deed {command}`"
+        ));
+    }
+    if check_only && !matches!(mode, Mode::Fmt | Mode::Fix) {
+        return Err(format!(
+            "`--check` is only valid with `deed fmt` or `deed fix`, not `deed {command}`"
+        ));
+    }
+    if runtime_profile && mode != Mode::Run {
+        return Err("`--profile-runtime` is only for `deed run`".to_string());
+    }
+    if dir.is_some() && mode != Mode::Run {
+        return Err(format!(
+            "`--dir` is only valid with `deed run`, not `deed {command}`"
+        ));
+    }
+    if matches!(mode, Mode::Fmt | Mode::Fix | Mode::Doc) {
+        if obligations || timings {
+            return Err(format!(
+                "`--obligations` and `--timings` are not read by `deed {command}`"
+            ));
+        }
+        if format == Format::Json {
+            return Err(format!(
+                "`deed {command}` writes no JSON report; `--format json` is for the\
+                 checking commands"
+            ));
+        }
+        if lock.is_some() || locked.is_some() {
+            return Err(format!(
+                "`--lock` and `--locked` are not read by `deed {command}`"
+            ));
+        }
     }
 
     Ok(Command::Check(CheckArgs {
@@ -766,6 +834,14 @@ mod tests {
     }
 
     #[test]
+    fn profiling_the_compiled_backend_is_refused_rather_than_ignored() {
+        let error = parse(args(&["run", "--compiled", "--profile-runtime", "a.deed"]))
+            .expect_err("the compiled runner has no profile to report");
+        assert!(error.contains("--compiled"), "{error}");
+        assert!(error.contains("--profile-runtime"), "{error}");
+    }
+
+    #[test]
     fn format_accepts_both_spellings() {
         for spelling in [
             vec!["check", "--format", "json", "a.deed"],
@@ -785,6 +861,40 @@ mod tests {
         assert!(parse(args(&["check", "--oblgations", "a.deed"])).is_err());
     }
 
+    /// Options that a mode never reads used to be accepted silently, so a
+    /// reader could believe `deed check --component` wrote a component or
+    /// `deed test --dir` ran in another directory.
+    #[test]
+    fn an_option_a_mode_never_reads_is_refused() {
+        for spelling in [
+            vec!["check", "a.deed", "--component"],
+            vec!["test", "a.deed", "--reuse"],
+            vec!["run", "a.deed", "--check"],
+            vec!["check", "a.deed", "--profile-runtime"],
+            vec!["test", "a.deed", "--dir", "elsewhere"],
+            vec!["fmt", "a.deed", "--obligations"],
+            vec!["fix", "a.deed", "--timings"],
+            vec!["doc", "a.deed", "--format=json"],
+            vec!["fmt", "a.deed", "--lock", "deed.lock"],
+        ] {
+            let error = parse(args(&spelling))
+                .err()
+                .unwrap_or_else(|| panic!("should have refused {spelling:?}"));
+            assert!(
+                error.contains("only valid")
+                    || error.contains("only for")
+                    || error.contains("not read")
+                    || error.contains("no JSON"),
+                "{error}"
+            );
+        }
+        // The combinations that mean something still parse.
+        assert!(parse(args(&["build", "a.deed", "--component"])).is_ok());
+        assert!(parse(args(&["build", "a.deed", "--reuse"])).is_ok());
+        assert!(parse(args(&["fmt", "a.deed", "--check"])).is_ok());
+        assert!(parse(args(&["run", "a.deed", "--dir", "elsewhere"])).is_ok());
+    }
+
     #[test]
     fn a_bad_format_says_what_the_choices_are() {
         let error = parse(args(&["check", "--format", "yaml", "a.deed"])).unwrap_err();
@@ -795,6 +905,15 @@ mod tests {
     fn help_wins_wherever_it_appears() {
         assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
         assert!(matches!(parse(args(&["check", "-h"])), Ok(Command::Help)));
+        assert!(matches!(parse(args(&["new", "--help"])), Ok(Command::Help)));
+        assert!(matches!(parse(args(&["explain", "-h"])), Ok(Command::Help)));
+    }
+
+    #[test]
+    fn explain_takes_one_code_and_no_more() {
+        let error = parse(args(&["explain", "DEED4025", "extra"])).unwrap_err();
+        assert!(error.contains("one code"), "{error}");
+        assert!(error.contains("extra"), "{error}");
     }
 
     #[test]
