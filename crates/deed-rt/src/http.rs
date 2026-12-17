@@ -206,7 +206,9 @@ fn parse(raw: &[u8], address: &str) -> Result<Response, String> {
     let chunked = lines.any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
             name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
+                && value
+                    .split(',')
+                    .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
         })
     });
 
@@ -246,7 +248,19 @@ fn dechunk(mut body: &[u8], address: &str) -> Result<Vec<u8>, String> {
         // checks would leave one of them unreachable: a body exactly as long
         // as the chunk has no room for the newline either, so nothing could
         // tell the two refusals apart.
-        let rest = body.get(size + 2..).ok_or_else(malformed)?;
+        // Every chunk is followed by CRLF. Skipping two bytes without looking
+        // at them accepts a malformed body and silently drops whatever sat
+        // between the chunk and the next length. The size itself is checked
+        // arithmetic first: it comes from an untrusted header and can be any
+        // hexadecimal number, including one whose `size + 2` wraps.
+        if !body
+            .get(size..)
+            .is_some_and(|rest| rest.starts_with(b"\r\n"))
+        {
+            return Err(malformed());
+        }
+        let end = size.checked_add(2).ok_or_else(malformed)?;
+        let rest = body.get(end..).ok_or_else(malformed)?;
         out.extend_from_slice(&body[..size]);
         body = rest;
     }
@@ -333,6 +347,23 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_must_end_with_crlf_rather_than_any_two_bytes() {
+        let why = response(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcdXX2\r\nef\r\n0\r\n\r\n",
+        )
+        .expect_err("a chunk without its CRLF is malformed");
+        assert!(why.contains("middle of a chunk"), "{why}");
+    }
+
+    #[test]
+    fn a_chunk_size_that_overflows_is_refused_rather_than_panicking() {
+        let why =
+            response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n")
+                .expect_err("a size that cannot fit must be malformed, not a panic");
+        assert!(why.contains("middle of a chunk"), "{why}");
+    }
+
+    #[test]
     fn something_that_is_not_http_is_said_to_be() {
         let why = response("hello").expect_err("that is not a response");
         assert!(why.contains("not HTTP"), "{why}");
@@ -399,5 +430,30 @@ mod tests {
         });
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
         read_all(&mut stream, "test", limit)
+    }
+}
+
+#[cfg(test)]
+mod transfer_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn a_transfer_coding_that_merely_contains_chunked_is_not_chunked() {
+        let answer = parse(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n2\r\nok",
+            "test",
+        )
+        .expect("a body framed some other way is still an answer");
+        assert_eq!(answer.body, "2\r\nok");
+    }
+
+    #[test]
+    fn chunked_is_found_in_a_list_of_codings() {
+        let answer = parse(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(answer.body, "ok");
     }
 }

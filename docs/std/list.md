@@ -937,6 +937,7 @@ assert windows([1, 2, 3], 3) == [[1, 2, 3]]
 assert windows([1, 2], 3) == []
 assert windows([1, 2, 3], 0) == []
 assert windows([], 1) == []
+assert windows([1, 2, 3], Int.max) == []
 ```
 
 ## `chunks`
@@ -1249,6 +1250,8 @@ assert sort([3, 1, 2], |a: Int, b: Int| a < b) == [1, 2, 3]
 assert sort([3, 1, 2], |a: Int, b: Int| a > b) == [3, 2, 1]
 assert sort([1], |a: Int, b: Int| a < b) == [1]
 assert sort([], |a: Int, b: Int| a < b) == []
+assert sort([first, second], by_left) == [first, second]
+assert sort([second, first, second], by_left) == [second, first, second]
 ```
 
 ## `sum`
