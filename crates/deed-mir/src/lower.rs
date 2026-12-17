@@ -2340,6 +2340,23 @@ impl Lowering<'_> {
                 self.expected = outer;
                 let right = right?;
 
+                // `&&` and `||` short-circuit: the right side only runs when
+                // the left side has not already decided the answer. Emitted as
+                // an `If` here because a plain binary operator in the backend
+                // evaluates both operands, which ran `false && boom()`.
+                if matches!(op, ast::BinaryOp::And | ast::BinaryOp::Or) {
+                    let (then, otherwise) = match op {
+                        ast::BinaryOp::And => (Block::of(right), Block::of(Expr::Bool(false))),
+                        _ => (Block::of(Expr::Bool(true)), Block::of(right)),
+                    };
+                    return Ok(Expr::If {
+                        condition: Box::new(left),
+                        then: Box::new(then),
+                        otherwise: Box::new(otherwise),
+                        ty: Box::new(Ty::Bool),
+                    });
+                }
+
                 if let Some((module, function)) = self.types.operators().get(span).cloned() {
                     let func = self.operator_target(&module, &function, *span)?;
                     // A comparison asks the one binding for `<`, so `a > b` is
