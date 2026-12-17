@@ -68,7 +68,15 @@ impl Lines {
             if units >= position.character {
                 return (start + offset) as u32;
             }
-            units += ch.len_utf16() as u32;
+            let width = ch.len_utf16() as u32;
+            if units + width > position.character {
+                // A position between the two halves of an astral character
+                // has no byte offset of its own. Round it down to the start
+                // of the character, the way `position` does for an offset
+                // inside one, rather than jumping past the whole character.
+                return (start + offset) as u32;
+            }
+            units += width;
         }
         end as u32
     }
@@ -174,5 +182,19 @@ mod tests {
         let text = "ü";
         let lines = Lines::of(text);
         assert_eq!(lines.position(text, 1), Position::new(0, 0));
+    }
+
+    #[test]
+    fn a_position_between_the_halves_of_an_astral_character_rounds_down() {
+        let text = "a\u{1F600}b";
+        let lines = Lines::of(text);
+        // UTF-16 position 1 is inside the emoji, whose two units sit at 1 and
+        // 2. It names the start of the emoji rather than the `b` after it.
+        assert_eq!(lines.offset(text, Position::new(0, 1)), 1);
+        assert_eq!(lines.offset(text, Position::new(0, 2)), 1);
+        assert_eq!(
+            lines.offset(text, Position::new(0, 3)),
+            text.find('b').unwrap() as u32
+        );
     }
 }

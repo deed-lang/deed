@@ -113,10 +113,9 @@ impl Server {
 
         // A notification is a message with no `id`. The protocol's own
         // definition, and the reason `notifications/initialized` is silence
-        // rather than an empty result. A notification is not a request: it
-        // must not run `initialize` or a tool just because the method name
-        // matches one, or the handshake and work could happen with no answer
-        // and no request id.
+        // rather than an empty result. It runs no method either: a
+        // notification `initialize` or `tools/call` is not a request and must
+        // not change the session's state or do work whose answer nobody reads.
         message.get("id")?;
 
         let params = message.get("params");
