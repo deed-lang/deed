@@ -1762,6 +1762,27 @@ fn a_function_type_needs_its_return_type() {
     assert!(!parsed.diagnostics.is_empty());
 }
 
+#[test]
+fn row_parameters_are_rejected_on_type_declarations() {
+    for source in [
+        "module a\n\nrecord R<uses r> {\n    x: Int,\n}\n",
+        "module a\n\nchoice C<uses r> {\n    One,\n}\n",
+        "module a\n\ntype T<uses r> = Int\n",
+    ] {
+        let (sources, parsed) = parse_source(source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::UNEXPECTED_TOKEN],
+            "{source}"
+        );
+        let text = render_human(&sources, &parsed.diagnostics[0]);
+        assert!(
+            text.contains("`r` is a row variable, and a type declaration cannot take one"),
+            "{text}"
+        );
+    }
+}
+
 // -- contract rules --------------------------------------------------------
 
 #[test]
