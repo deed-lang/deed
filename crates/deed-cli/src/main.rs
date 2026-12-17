@@ -541,7 +541,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
 
     let result = match args.format {
         Format::Human => report_human(&mut out, &sources, &checks, args.obligations, args.timings),
-        Format::Json => report_json(&mut out, &sources, &checks, args.obligations),
+        Format::Json => report_json(&mut out, &sources, &checks, args.obligations, args.timings),
     };
 
     if let Err(error) = result {
@@ -2421,11 +2421,12 @@ fn report_json(
     sources: &SourceMap,
     checks: &[Checked],
     obligations: bool,
+    timings: bool,
 ) -> io::Result<()> {
     write!(
         out,
         "{}",
-        deed_driver::json_report(sources, checks, obligations)
+        deed_driver::json_report_with_timings(sources, checks, obligations, timings)
     )
 }
 
