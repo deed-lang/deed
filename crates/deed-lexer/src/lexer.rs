@@ -377,7 +377,7 @@ impl<'a> Lexer<'a> {
         // A base prefix (`0x`, `0b`, `0o`) has to be followed by a digit
         // before any separator. The decimal path cannot begin with `_`
         // because the lexer only enters it on an ASCII digit.
-        if digits_start > start && raw.starts_with('_') {
+        if raw.starts_with('_') {
             let prefix = &self.src[start..digits_start];
             self.emit(
                 Diagnostic::error(

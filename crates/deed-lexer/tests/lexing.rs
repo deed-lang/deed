@@ -910,6 +910,13 @@ fn a_separator_cannot_start_the_digits_after_a_base_prefix() {
             2,
             "{source} should be one token and eof"
         );
+        let underscore = source.find('_').expect("an underscore") as u32;
+        let span = lexed.diagnostics[0].primary.span;
+        assert_eq!(
+            (span.start, span.end),
+            (underscore, underscore + 1),
+            "{source} should point at the leading separator"
+        );
     }
 
     for source in ["0xF_F", "0b1_0", "0o7_7", "1_000"] {
