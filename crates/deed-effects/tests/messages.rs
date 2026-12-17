@@ -334,6 +334,25 @@ fn a_contract_performing_an_undeclared_effect_names_the_function_and_the_gap() {
 }
 
 #[test]
+fn a_call_through_a_field_still_charges_the_receiver_expression() {
+    message_checked(
+        "module a\n\n\
+         effect Log { fn note(message: String) -> () }\n\
+         effect Audit { fn append(n: Int) -> () }\n\n\
+         record R { cb: Fn() uses Log.note -> () }\n\n\
+         fn make() -> R uses Audit.append, {\n\
+         \x20 Audit.append(1)\n\
+         \x20 R { cb: || () }\n\
+         }\n\n\
+         fn f() -> () uses Log.note, {\n\
+         \x20 make().cb()\n\
+         }\n",
+    )
+    .under(codes::UNDECLARED_EFFECT)
+    .says("`f` performs `Audit.append`");
+}
+
+#[test]
 fn calling_a_function_held_in_handler_state_charges_its_row() {
     message_checked(
         "module a\n\n\
