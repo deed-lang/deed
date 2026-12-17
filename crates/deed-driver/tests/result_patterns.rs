@@ -334,3 +334,103 @@ fn try_in_a_closure_uses_the_closure_return_type() {
     );
     assert!(text.contains("closure returning a `Result`"), "{text}");
 }
+
+#[test]
+fn try_uses_the_first_return_and_ignores_unknown_or_never_returns() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn good() -> Result<Int, String> { ok(1) }\n\
+         fn other() -> Result<Int, Int> { ok(2) }\n\n\
+         fn f() -> Result<Int, String> {\n\
+         \x20   let g = || {\n\
+         \x20       if true { return good() }\n\
+         \x20       let x = other()?\n\
+         \x20       ok(x)\n\
+         \x20   }\n\
+         \x20   g()\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TYPE_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       if true { return 1 }\n\
+         \x20       let x = helper()?\n\
+         \x20       x\n\
+         \x20   }\n\
+         \x20   g()\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    for source in [
+        "module a\n\n\
+         type Loop = Loop\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\
+         fn unknown() -> Loop { abandon }\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       if true { return unknown() }\n\
+         \x20       let x = helper()?\n\
+         \x20       x\n\
+         \x20   }\n\
+         \x20   g()\n\
+         }\n",
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Int {\n\
+         \x20   let g = || {\n\
+         \x20       let x = helper()?\n\
+         \x20       abandon\n\
+         \x20   }\n\
+         \x20   g()\n\
+         }\n",
+    ] {
+        let (sources, checked) = check(source);
+        assert!(
+            !codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+            "{}",
+            rendered(&sources, &checked.diagnostics)
+        );
+    }
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         type Loop = Loop\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Loop {\n\
+         \x20   let x = helper()?\n\
+         \x20   x\n\
+         }\n",
+    );
+    assert!(
+        !codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { ok(1) }\n\n\
+         fn f() -> Int {\n\
+         \x20   let x = helper()?\n\
+         \x20   x\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+}
