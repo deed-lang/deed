@@ -835,6 +835,35 @@ fn the_call_site_hears_about_a_star_rather_than_about_a_capability() {
     );
 }
 
+#[test]
+fn an_imported_effect_handler_only_discharges_its_own_effect() {
+    let ledger = "module ledger\n\n\
+        effect Ledger {\n\
+        \x20 fn post(amount: Int) -> ()\n\
+        }\n";
+    let (sources, _, _, analysis) = analyse_source_in(
+        "module a\n\n\
+         use ledger.{Ledger}\n\n\
+         effect Audit { fn append(n: Int) -> () }\n\n\
+         handler InMemory implements Ledger {\n\
+         \x20 fn post(amount) -> () { }\n\
+         }\n\n\
+         test \"writes an audit note\" {\n\
+         \x20 with InMemory {\n\
+         \x20   Audit.append(1)\n\
+         \x20 }\n\
+         }\n",
+        &universe_of(&[ledger]),
+    );
+    assert_eq!(
+        codes_of(&analysis.diagnostics),
+        vec![codes::UNHANDLED_EFFECT],
+        "{}",
+        rendered(&sources, &analysis.diagnostics)
+    );
+    assert!(rendered(&sources, &analysis.diagnostics).contains("`Audit.append`"));
+}
+
 // -- rows across a module boundary -----------------------------------------
 
 #[test]

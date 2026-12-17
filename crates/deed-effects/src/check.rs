@@ -256,7 +256,8 @@ impl<'a> Checker<'a> {
                     if let (Some(handler_def), Some(effect_def)) = (
                         self.resolutions.resolution(handler.name.span),
                         self.resolutions.resolution(handler.effect.span),
-                    ) && self.kind_of(effect_def) == DefKind::Effect
+                    ) && (self.kind_of(effect_def) == DefKind::Effect
+                        || self.is_imported_effect(effect_def))
                     {
                         self.handler_effects.insert(handler_def, effect_def);
                     }
