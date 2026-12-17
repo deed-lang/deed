@@ -235,6 +235,15 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
 
+/// `old(...)` or `unchanged(...)` written outside a contract clause.
+///
+/// Both name a value on entry to a call, which only a contract clause has.
+/// The checker accepted them anywhere, and a body using one passed
+/// `deed check` only to stop at run time with "the interpreter cannot run
+/// `old` outside a contract" — a message whose note says a checked file
+/// should never reach it.
+pub const CONTRACT_ONLY: &str = "DEED4036";
+
 /// A record, variant, effect or handler that declares one member name twice.
 ///
 /// Two fields with one name make a literal, a field read and a pattern each

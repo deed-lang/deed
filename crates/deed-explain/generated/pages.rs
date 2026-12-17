@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4036",
+        name: "CONTRACT_ONLY",
+        text: "`old(...)` or `unchanged(...)` written outside a contract clause.\n\nBoth name a value on entry to a call, which only a contract clause has.\nThe checker accepted them anywhere, and a body using one passed\n`deed check` only to stop at run time with \"the interpreter cannot run\n`old` outside a contract\" — a message whose note says a checked file\nshould never reach it.",
+        example: Some("module a\n\nfn f(n: Int) -> Int {\n    old(n)\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4035",
         name: "DUPLICATE_MEMBER",
         text: "A record, variant, effect or handler that declares one member name twice.\n\nTwo fields with one name make a literal, a field read and a pattern each\nchoose between them silently; two effect operations or two handler bodies\nwith one name make a call choose. The resolver catches two top-level\ndeclarations with one name and two bindings with one name, but never\nlooked inside a declaration's own member list.",
