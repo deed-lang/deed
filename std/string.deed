@@ -106,14 +106,22 @@ fn replace(text: String, from: String, to: String) -> String {
 // module, so the two orders being the same is the whole of what makes it
 // readable; a set comparison passes on a sentence nobody could follow.
 fn pad_left(text: String, width: Int) -> String {
-    join(repeat(" ", width - length(text)), "") + text
+    if width <= length(text) {
+        text
+    } else {
+        join(repeat(" ", width - length(text)), "") + text
+    }
 }
 
 // The same padding, on the right instead of the left.
 //
 // Wider is still quiet: text already past `width` is returned unchanged.
 fn pad_right(text: String, width: Int) -> String {
-    text + join(repeat(" ", width - length(text)), "")
+    if width <= length(text) {
+        text
+    } else {
+        text + join(repeat(" ", width - length(text)), "")
+    }
 }
 
 // `text` with the whitespace at the front gone. `trim` in the prelude does
@@ -244,6 +252,10 @@ test "padding fills to a width and never cuts" {
     assert pad_left("ab", 5) == "   ab"
     assert pad_right("abcdef", 3) == "abcdef"
     assert pad_left("abcdef", 3) == "abcdef"
+    // A smaller width is returned unchanged without computing
+    // `width - length`, which overflowed for a width near `Int.min`.
+    assert pad_left("ab", Int.min) == "ab"
+    assert pad_right("ab", Int.min) == "ab"
 }
 
 test "trim_start and trim_end each take one side" {
