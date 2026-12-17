@@ -50,14 +50,18 @@ fn slice(text: String, from: Int, to: Int) -> String {
 // answer with something, and the position one past the end compares the way a
 // missing needle should: no slice starts there and no prefix reaches it.
 fn index_of(text: String, needle: String) -> Int {
-    let before = split(text, needle)
-    if length(before) > 1 {
-        match at(before, 0) {
-            ok(head) => length(head),
-            err(why) => length(text),
-        }
+    if length(needle) == 0 {
+        0
     } else {
-        length(text)
+        let before = split(text, needle)
+        if length(before) > 1 {
+            match at(before, 0) {
+                ok(head) => length(head),
+                err(why) => length(text),
+            }
+        } else {
+            length(text)
+        }
     }
 }
 
@@ -80,7 +84,7 @@ fn ends_with(text: String, suffix: String) -> Bool {
 // One comparison on a split, which is what design/02-syntax.md already names
 // as the reason this is not a prelude function: it can be written here.
 fn contains(text: String, needle: String) -> Bool {
-    length(split(text, needle)) > 1
+    length(needle) == 0 || length(split(text, needle)) > 1
 }
 
 // Every `from` replaced by `to`. Split and join are already inverse on the
@@ -215,6 +219,8 @@ test "a needle that is not there answers past the end" {
     assert index_of("hello world", "world") == 6
     assert index_of("hello world", "hello") == 0
     assert index_of("hello", "z") == 5
+    assert index_of("hello", "") == 0
+    assert index_of("", "") == 0
 }
 
 test "the ends" {
@@ -230,6 +236,8 @@ test "contains is whether a split found a cut" {
     assert contains("hello world", "planet") == false
     assert contains("aaa", "aa") == true
     assert contains("", "x") == false
+    assert contains("hello", "") == true
+    assert contains("", "") == true
 }
 
 test "replace puts the new piece where the old one was" {
