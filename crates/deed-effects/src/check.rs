@@ -1001,10 +1001,9 @@ impl<'a> Checker<'a> {
             Expr::Field { receiver, .. } => row.extend(&self.infer_expr(receiver)),
 
             Expr::Call { callee, args, .. } => {
+                row.extend(&self.infer_expr(callee));
                 if let Some(performed) = self.call_effects(callee, args) {
                     row.extend(&performed);
-                } else {
-                    row.extend(&self.infer_expr(callee));
                 }
                 for arg in args {
                     row.extend(&self.infer_expr(arg));
