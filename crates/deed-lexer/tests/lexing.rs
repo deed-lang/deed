@@ -225,6 +225,38 @@ fn a_comment_with_a_newline_in_it_ends_the_line() {
     assert!(!lexed.tokens[1].starts_line, "{:?}", lexed.tokens);
 }
 
+#[test]
+fn carriage_returns_end_lines_like_newlines() {
+    let (_, lexed) = lex("\"oops\r\nlet b = 1");
+    assert_eq!(
+        codes_of(&lexed.diagnostics),
+        vec![codes::UNTERMINATED_STRING]
+    );
+    assert_eq!(lexed.tokens[0].kind, TokenKind::Str("oops".into()));
+    assert!(
+        lexed
+            .tokens
+            .iter()
+            .any(|t| t.kind == TokenKind::Ident("b".into()))
+    );
+
+    let (_, escaped) = lex("\"oops\\\r\nlet b = 1");
+    assert_eq!(
+        codes_of(&escaped.diagnostics),
+        vec![codes::UNTERMINATED_STRING]
+    );
+
+    let (_, cr_only) = lex("a // comment\rb");
+    assert_eq!(
+        kinds("a // comment\rb"),
+        vec![TokenKind::Ident("a".into()), TokenKind::Ident("b".into())]
+    );
+    assert!(cr_only.tokens[1].starts_line);
+
+    let (_, block) = lex("a /* one\rtwo */ b");
+    assert!(block.tokens[1].starts_line, "{:?}", block.tokens);
+}
+
 // -- comments --------------------------------------------------------------
 
 #[test]

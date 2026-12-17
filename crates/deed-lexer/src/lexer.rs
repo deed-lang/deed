@@ -240,7 +240,7 @@ impl<'a> Lexer<'a> {
                 (Some('/'), Some('/')) => {
                     let start = self.pos;
                     while let Some(c) = self.peek() {
-                        if c == '\n' {
+                        if c == '\n' || c == '\r' {
                             break;
                         }
                         self.bump();
@@ -251,7 +251,10 @@ impl<'a> Lexer<'a> {
                     });
                 }
                 (Some('/'), Some('*')) => self.block_comment(),
-                _ => return self.src[start..self.pos].contains('\n'),
+                _ => {
+                    let skipped = &self.src[start..self.pos];
+                    return skipped.contains('\n') || skipped.contains('\r');
+                }
             }
         }
     }
@@ -507,7 +510,7 @@ impl<'a> Lexer<'a> {
                 self.unterminated_string(start, "end of file");
                 return TokenKind::Str(value);
             };
-            if c == '\n' {
+            if c == '\n' || c == '\r' {
                 // The newline is left for the trivia skipper, so the next line
                 // still lexes normally instead of being swallowed.
                 self.unterminated_string(start, "end of line");
@@ -561,7 +564,7 @@ impl<'a> Lexer<'a> {
         // Do not consume a newline or quote here. Letting them fall through
         // means the caller reports "unterminated" rather than "bad escape",
         // which is nearly always the real problem.
-        if c == '\n' {
+        if c == '\n' || c == '\r' {
             return None;
         }
         self.bump();
