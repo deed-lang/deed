@@ -119,11 +119,11 @@ pub fn sha256(input: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     // Process each 64-byte (512-bit) block.
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         // Prepare the message schedule.
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate().take(16) {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate().take(16) {
+            w[i] = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = xor3(
