@@ -110,6 +110,13 @@ pub static PAGES: &[Page] = &[
         example_source: None,
     },
     Page {
+        code: "DEED5010",
+        name: "REFINEMENT_EFFECT",
+        text: "A refinement predicate performs an effect.\n\nA refinement predicate runs wherever a value of the refined type is\nchecked, but a type alias has no effect row for a caller to read and the\ncaller's row cannot mention something the type never declares. An effect\nthere used to pass the effect checker and then fail at run time with no\nhandler installed, or require one the signature never mentioned.",
+        example: Some("module a\n\neffect E { fn ping() -> () }\n\nfn noisy(n: Int) -> Bool\n  uses E.ping,\n{\n    E.ping()\n    n > 0\n}\n\ntype Positive = Int where noisy(value)\n"),
+        example_source: Some("crates/deed-effects/tests/effects.rs"),
+    },
+    Page {
         code: "DEED6001",
         name: "ASSERTION_FAILED",
         text: "An `assert` that was not true, or an `assert refuses` that nothing refused.\n\nTwo messages. The second is the half that makes the first worth having: a\nstatement that passed whatever happened would be the same mistake as a test\nthat only feeds a guard values it accepts.",
@@ -120,8 +127,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED6002",
         name: "PRECONDITION_FAILED",
         text: "A `where` clause that did not hold on entry. A bug in the caller.",
-        example: None,
-        example_source: None,
+        example: Some("module a\n\nfn halve(n: Int) -> Int\n  where\n    n >= 0,\n{\n    n / 2\n}\n\nfn apply(step: Fn(Int) -> Int, n: Int) -> Int { step(n) }\n\ntest \"a function through a test\" {\n    let value = apply(halve, 0 - 2)\n    let seen = value\n}\n"),
+        example_source: Some("crates/deed-driver/tests/failures.rs"),
     },
     Page {
         code: "DEED6003",
@@ -197,7 +204,7 @@ pub static PAGES: &[Page] = &[
         code: "DEED1002",
         name: "UNTERMINATED_STRING",
         text: "A string literal that reached a newline or end of file before its closing quote.",
-        example: Some("let a = \"oops\nlet b = 1"),
+        example: Some("\"oops\r\nlet b = 1"),
         example_source: Some("crates/deed-lexer/tests/lexing.rs"),
     },
     Page {
@@ -425,6 +432,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-parser/tests/messages.rs"),
     },
     Page {
+        code: "DEED2028",
+        name: "TOO_DEEPLY_NESTED",
+        text: "Syntax nested past the parser's depth limit.\n\nThe parser and every pass after it walk the tree recursively, so a file\nwith thousands of nested parentheses, a very long chain of binary\noperators, or deeply nested generic arguments used to overflow the host\nstack and kill `deed check` rather than producing a diagnostic. The parser\nstops at a fixed depth and reports this instead.",
+        example: None,
+        example_source: None,
+    },
+    Page {
         code: "DEED3001",
         name: "UNKNOWN_NAME",
         text: "A name that does not refer to anything in scope.",
@@ -547,8 +561,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED4006",
         name: "NON_EXHAUSTIVE_MATCH",
         text: "A `match` that does not cover every variant.",
-        example: Some("module a\n\nchoice E { A, B, C }\n\nfn f(e: E) -> Int {\n  match e {\n    A => 1,\n  }\n}\n"),
-        example_source: Some("crates/deed-typeck/tests/checking.rs"),
+        example: Some("module a\n\nchoice C { One { n: Int }, Two }\n\nfn f(c: C) -> Int {\n    match c {\n        One { n: 5 } => 5,\n        Two => 0,\n    }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
     },
     Page {
         code: "DEED4007",
@@ -631,8 +645,8 @@ pub static PAGES: &[Page] = &[
         code: "DEED4018",
         name: "PATTERN_MISMATCH",
         text: "A pattern that cannot match the thing it is applied to.",
-        example: Some("module a\n\nfn f(n: Int) -> Int {\n  match n {\n    ok(x) => x,\n    err(e) => 0,\n  }\n}\n"),
-        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+        example: Some("module a\n\nuse other.{Tone, Plain, Loud}\n\nfn f(t: Tone) -> Int {\n  match t {\n    Loud(volume) => volume,\n    Plain => 0,\n  }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/modules.rs"),
     },
     Page {
         code: "DEED4019",
@@ -737,6 +751,20 @@ pub static PAGES: &[Page] = &[
         name: "DUPLICATE_FIELD",
         text: "A record or variant literal that gives the same field twice.\n\nThe two values disagree silently: the interpreter keeps the last and the\ncompiled backend reads the first, and `check_literal_fields` tracked which\nfields were seen for the missing-field check without noticing a repeat.",
         example: Some("module a\n\nrecord P { a: Int, b: Int }\n\nfn f() -> P {\n    P { a: 1, a: 2, b: 3 }\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
+        code: "DEED4033",
+        name: "REFUTABLE_LET",
+        text: "A `let` whose pattern does not always match.\n\n`let` has no second arm, so a refutable pattern leaves every name it names\nunbound when the shape does not match, and the failure appears later as a\nname that resolves to nothing at run time. Records have one shape and can\nbe taken apart with `let`; a choice variant, a `Result`, a literal or a\nboolean needs a `match`.",
+        example: Some("module a\n\nfn f(r: Result<Int, String>) -> Int {\n    let ok(x) = r\n    x\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
+        code: "DEED4041",
+        name: "DUPLICATE_PATTERN_FIELD",
+        text: "A record or variant pattern that names the same field twice.\n\nA pattern is how a value is taken apart, and naming one field twice leaves\ntwo binders or two nested patterns for one field. The interpreter bound\nboth from the same value and the compiled backend lowered both reads, so\nthe program had an ambiguous answer the checker never mentioned. Each\nfield is matched once.",
+        example: Some("module a\n\nrecord P { a: Int, b: Int }\n\nfn f(p: P) -> Int {\n    match p {\n        P { a: x, a: y } => x + y,\n    }\n}\n"),
         example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
     },
 ];

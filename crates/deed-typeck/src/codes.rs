@@ -241,3 +241,21 @@ pub const NOT_HASHABLE: &str = "DEED4032";
 /// compiled backend reads the first, and `check_literal_fields` tracked which
 /// fields were seen for the missing-field check without noticing a repeat.
 pub const DUPLICATE_FIELD: &str = "DEED4034";
+
+/// A `let` whose pattern does not always match.
+///
+/// `let` has no second arm, so a refutable pattern leaves every name it names
+/// unbound when the shape does not match, and the failure appears later as a
+/// name that resolves to nothing at run time. Records have one shape and can
+/// be taken apart with `let`; a choice variant, a `Result`, a literal or a
+/// boolean needs a `match`.
+pub const REFUTABLE_LET: &str = "DEED4033";
+
+/// A record or variant pattern that names the same field twice.
+///
+/// A pattern is how a value is taken apart, and naming one field twice leaves
+/// two binders or two nested patterns for one field. The interpreter bound
+/// both from the same value and the compiled backend lowered both reads, so
+/// the program had an ambiguous answer the checker never mentioned. Each
+/// field is matched once.
+pub const DUPLICATE_PATTERN_FIELD: &str = "DEED4041";
