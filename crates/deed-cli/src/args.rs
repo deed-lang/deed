@@ -445,6 +445,13 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<Command, String>
     if compiled && !matches!(mode, Mode::Run | Mode::Test) {
         return Err("`--compiled` is only valid with `deed run` or `deed test`".to_string());
     }
+    if compiled && runtime_profile {
+        return Err(
+            "`--profile-runtime` profiles the interpreter, so it cannot be combined with \
+             `--compiled`"
+                .to_string(),
+        );
+    }
 
     // A grant nothing will read is a grant somebody believes they made. `deed
     // check --allow` looks like it narrows what the check considers and it
@@ -824,6 +831,14 @@ mod tests {
         };
         assert_eq!(check.mode, Mode::Run);
         assert!(check.runtime_profile);
+    }
+
+    #[test]
+    fn profiling_the_compiled_backend_is_refused_rather_than_ignored() {
+        let error = parse(args(&["run", "--compiled", "--profile-runtime", "a.deed"]))
+            .expect_err("the compiled runner has no profile to report");
+        assert!(error.contains("--compiled"), "{error}");
+        assert!(error.contains("--profile-runtime"), "{error}");
     }
 
     #[test]
