@@ -1765,6 +1765,30 @@ fn a_function_type_needs_its_return_type() {
 // -- contract rules --------------------------------------------------------
 
 #[test]
+fn the_smallest_int_literal_accepts_postfix_operations() {
+    let parsed = parse_ok("module a\n\nfn f() -> Int {\n    -9223372036854775808.field\n}\n");
+    let Item::Function(function) = &parsed.module.items[0] else {
+        panic!("expected a function");
+    };
+    let Expr::Field { receiver, name, .. } = function
+        .body
+        .tail
+        .as_deref()
+        .expect("a field expression tail")
+    else {
+        panic!("expected a field access on the literal");
+    };
+    assert!(matches!(
+        &**receiver,
+        Expr::Int {
+            value: i64::MIN,
+            ..
+        }
+    ));
+    assert_eq!(name.name, "field");
+}
+
+#[test]
 fn contract_clauses_must_be_in_canonical_order() {
     let (sources, parsed) =
         parse_source("module a\n\nfn f() -> Int\n  ensures ok => true,\n  where x > 0,\n{ 0 }\n");
