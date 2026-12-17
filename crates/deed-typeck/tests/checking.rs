@@ -2640,3 +2640,117 @@ fn expression_types_are_recorded() {
     let span = deed_diagnostics::Span::new(start, start + 5);
     assert_eq!(types.type_of(span), Some(&Ty::Int));
 }
+
+#[test]
+fn imported_patterns_are_checked_against_the_scrutinee_and_fields() {
+    let deps = universe_of(&[
+        "module other\n\nrecord P { a: Int }\n\nrecord Q { b: Int }\n\nchoice C { A, B { n: Int } }\n",
+    ]);
+    check_ok_in(
+        "module a\n\nuse other.{P}\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { a } = p\n\
+         \x20   a\n\
+         }\n",
+        &deps,
+    );
+    check_ok_in(
+        "module a\n\nuse other.{C, A, B}\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       A => 0,\n\
+         \x20       B { n } => n,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse other.{C, A}\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   match n {\n\
+         \x20       A => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse other.{P}\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { z } = p\n\
+         \x20   0\n\
+         }\n",
+        &deps,
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(text.contains("has no field `z`"), "{text}");
+
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse other.{P, Q}\n\n\
+         fn f(q: Q) -> Int {\n\
+         \x20   match q {\n\
+         \x20       P { a } => a,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let (sources, checked) = check_source_in(
+        "module a\n\nuse other.{C, A, B}\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       A => 0,\n\
+         \x20       B { z } => z,\n\
+         \x20   }\n\
+         }\n",
+        &deps,
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(text.contains("has no field `z`"), "{text}");
+}
+
+#[test]
+fn fieldless_variant_patterns_and_choice_mismatches_use_specific_wording() {
+    let (sources, checked) = check_source(
+        "module a\n\nchoice C { A, B }\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       A { x } => 0,\n\
+         \x20       B => 1,\n\
+         \x20   }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        text.contains("`A` has no fields, and this pattern names some"),
+        "{text}"
+    );
+
+    let (sources, checked) = check_source(
+        "module a\n\nchoice C { A, B }\n\n\
+         fn f(n: Int) -> Int {\n\
+         \x20   match n {\n\
+         \x20       B => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        text.contains("matches a variant of `C`, and this is `Int`"),
+        "{text}"
+    );
+}

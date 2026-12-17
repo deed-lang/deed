@@ -5089,12 +5089,14 @@ impl<'a> Checker<'a> {
                 let Some(def) = self.resolutions.resolution(last.span) else {
                     return;
                 };
-                let is_variant = self.resolutions.def(def).kind == DefKind::Variant
-                    || (self.resolutions.def(def).kind == DefKind::Import
-                        && self
-                            .resolutions
-                            .import(def)
-                            .is_some_and(|export| export.kind == ExportKind::Variant));
+                let is_variant = match self.resolutions.def(def).kind {
+                    DefKind::Variant => true,
+                    DefKind::Import => self
+                        .resolutions
+                        .import(def)
+                        .is_some_and(|export| export.kind == ExportKind::Variant),
+                    _ => false,
+                };
                 if !is_variant {
                     return;
                 }
