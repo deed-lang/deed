@@ -3243,6 +3243,23 @@ fn a_field_receiver_expands_through_the_field() {
 }
 
 #[test]
+fn a_try_operand_expands_through_the_try() {
+    let source = "module a\n\nfn make() -> Result<Int, String> { ok(1) }\n\n\
+                  fn f() -> Result<Int, String> {\n    let v = make()?\n    ok(v)\n}\n";
+    assert_eq!(
+        selection_chain(source, 5, 13),
+        vec![
+            (5, 12, 5, 16), // `make`
+            (5, 12, 5, 18), // `make()`
+            (5, 12, 5, 19), // `make()?`
+            (5, 4, 5, 19),  // `let v = make()?`
+            (4, 30, 7, 1),  // fn body
+            (4, 0, 7, 1),   // fn
+        ]
+    );
+}
+
+#[test]
 fn a_list_element_expands_through_the_list() {
     let source = "module a\n\nfn f() -> List<Int> {\n    [1, 2]\n}\n";
     // Second element: without the List arm the chain never names the brackets.
