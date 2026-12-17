@@ -698,7 +698,12 @@ impl Server {
         let Some((_, def)) = narrowest_name(&checked, offset) else {
             return Json::Array(Vec::new());
         };
-        let effect_name = checked.resolutions.def(def).name.clone();
+        // An effect is identified by the module that declared it and its name,
+        // not by its spelling at the use site: two modules can each declare
+        // `Tick`, and handlers for one are not implementations of the other.
+        let Some(target) = effect_identity(&checked, def) else {
+            return Json::Array(Vec::new());
+        };
 
         let (sources, entries) = self.check_workspace();
         let mut locations = Vec::new();
@@ -710,7 +715,12 @@ impl Server {
                 let Item::Handler(handler) = item else {
                     continue;
                 };
-                if handler.effect.name != effect_name {
+                let Some(handler_effect) =
+                    entry.checked.resolutions.resolution(handler.effect.span)
+                else {
+                    continue;
+                };
+                if effect_identity(&entry.checked, handler_effect).as_ref() != Some(&target) {
                     continue;
                 }
                 let text = sources.file(entry.checked.file).text();
@@ -2325,6 +2335,34 @@ fn importing_from(before: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// The declaring module and name of an effect definition, local or imported.
+fn effect_identity(checked: &Checked, def: DefId) -> Option<(String, String)> {
+    let data = checked.resolutions.def(def);
+    match data.kind {
+        DefKind::Effect => Some((
+            checked
+                .module
+                .name
+                .as_ref()
+                .map(|path| path.to_string_path())
+                .unwrap_or_default(),
+            data.name.clone(),
+        )),
+        DefKind::Import
+            if checked
+                .resolutions
+                .import(def)
+                .is_some_and(|export| export.kind == ExportKind::Effect) =>
+        {
+            Some((
+                checked.resolutions.import_module(def)?.to_string(),
+                data.name.clone(),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// The span of the declaration the cursor is inside.
 ///
 /// Used to decide which locals to offer. An offset outside every item, such as
@@ -3167,6 +3205,30 @@ fn error(id: &Json, code: i64, message: &str) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_identity_rejects_imported_non_effects() {
+        let mut sources = SourceMap::new();
+        let dep = sources.add(
+            "dep.deed".to_string(),
+            "module dep\n\nfn f() -> Int { 1 }\n".to_string(),
+        );
+        let app = sources.add(
+            "main.deed".to_string(),
+            "module app\n\nuse dep.{f}\n\nfn g() -> Int { f() }\n".to_string(),
+        );
+        let checks = deed_driver::check_all(&sources, &[app, dep]);
+        let checked = checks
+            .iter()
+            .find(|checked| checked.file == app)
+            .expect("the app was checked");
+        let (def, _) = checked
+            .resolutions
+            .defs()
+            .find(|(_, data)| data.kind == DefKind::Import && data.name == "f")
+            .expect("the imported function");
+        assert!(effect_identity(checked, def).is_none());
+    }
 
     const URI: &str = "file:///work/two.deed";
     /// A file that reaches for a module living inside the compiler.
