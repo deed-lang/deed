@@ -117,9 +117,7 @@ impl Server {
         // must not run `initialize` or a tool just because the method name
         // matches one, or the handshake and work could happen with no answer
         // and no request id.
-        if message.get("id").is_none() {
-            return None;
-        }
+        message.get("id")?;
 
         let params = message.get("params");
         let answer = match method {
