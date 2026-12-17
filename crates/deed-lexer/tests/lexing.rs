@@ -137,6 +137,32 @@ fn a_decimal_point_is_reported_once_and_the_whole_part_stands_in() {
 }
 
 #[test]
+fn a_decimal_literal_still_validates_its_whole_part() {
+    let (_, malformed) = lex("123abc.4");
+    assert_eq!(
+        codes_of(&malformed.diagnostics),
+        vec![codes::MALFORMED_NUMBER]
+    );
+    assert_eq!(malformed.tokens[0].kind, TokenKind::Int(123));
+    assert_eq!(malformed.tokens.len(), 2, "the fraction is still absorbed");
+
+    let (_, overflow) = lex("99999999999999999999.5");
+    assert_eq!(
+        codes_of(&overflow.diagnostics),
+        vec![codes::INTEGER_OUT_OF_RANGE]
+    );
+    assert_eq!(overflow.tokens[0].kind, TokenKind::Int(i64::MAX));
+
+    let (_, empty) = lex("0x.5");
+    assert_eq!(codes_of(&empty.diagnostics), vec![codes::MALFORMED_NUMBER]);
+    assert_eq!(empty.tokens[0].kind, TokenKind::Int(0));
+
+    let (_, limit) = lex("9223372036854775808.5");
+    assert_eq!(codes_of(&limit.diagnostics), vec![codes::NO_FLOAT_LITERAL]);
+    assert_eq!(limit.tokens[0].kind, TokenKind::Int(i64::MAX));
+}
+
+#[test]
 fn taking_the_decimal_point_leaves_the_shapes_around_it_alone() {
     // A field name is an identifier, so a dot before a digit was never a field
     // access, and a dot before a dot is not this at all.
@@ -223,6 +249,38 @@ fn a_comment_with_a_newline_in_it_ends_the_line() {
 
     let (_, lexed) = lex("a /* one two */ b");
     assert!(!lexed.tokens[1].starts_line, "{:?}", lexed.tokens);
+}
+
+#[test]
+fn carriage_returns_end_lines_like_newlines() {
+    let (_, lexed) = lex("\"oops\r\nlet b = 1");
+    assert_eq!(
+        codes_of(&lexed.diagnostics),
+        vec![codes::UNTERMINATED_STRING]
+    );
+    assert_eq!(lexed.tokens[0].kind, TokenKind::Str("oops".into()));
+    assert!(
+        lexed
+            .tokens
+            .iter()
+            .any(|t| t.kind == TokenKind::Ident("b".into()))
+    );
+
+    let (_, escaped) = lex("\"oops\\\r\nlet b = 1");
+    assert_eq!(
+        codes_of(&escaped.diagnostics),
+        vec![codes::UNTERMINATED_STRING]
+    );
+
+    let (_, cr_only) = lex("a // comment\rb");
+    assert_eq!(
+        kinds("a // comment\rb"),
+        vec![TokenKind::Ident("a".into()), TokenKind::Ident("b".into())]
+    );
+    assert!(cr_only.tokens[1].starts_line);
+
+    let (_, block) = lex("a /* one\rtwo */ b");
+    assert!(block.tokens[1].starts_line, "{:?}", block.tokens);
 }
 
 // -- comments --------------------------------------------------------------
@@ -890,4 +948,41 @@ fn a_decimal_point_says_there_are_no_floats() {
         text.contains("this is not `1` with a field after it either"),
         "{text}"
     );
+}
+
+/// Digit separators are allowed between or after digits, not immediately
+/// after a base prefix before the first digit. `0x_FF` used to lex as 255
+/// with no diagnostic.
+#[test]
+fn a_separator_cannot_start_the_digits_after_a_base_prefix() {
+    for (source, value) in [("0x_FF", 255), ("0X_1", 1), ("0o_7", 7), ("0b_1", 1)] {
+        let (_, lexed) = lex(source);
+        assert_eq!(
+            codes_of(&lexed.diagnostics),
+            vec![codes::MALFORMED_NUMBER],
+            "{source}"
+        );
+        assert_eq!(lexed.tokens[0].kind, TokenKind::Int(value), "{source}");
+        assert_eq!(
+            lexed.tokens.len(),
+            2,
+            "{source} should be one token and eof"
+        );
+        let underscore = source.find('_').expect("an underscore") as u32;
+        let span = lexed.diagnostics[0].primary.span;
+        assert_eq!(
+            (span.start, span.end),
+            (underscore, underscore + 1),
+            "{source} should point at the leading separator"
+        );
+    }
+
+    for source in ["0xF_F", "0b1_0", "0o7_7", "1_000"] {
+        let (_, lexed) = lex(source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{source} should still lex cleanly: {:?}",
+            codes_of(&lexed.diagnostics)
+        );
+    }
 }

@@ -260,6 +260,17 @@ fn rewritten_block(
             let start = line_start(source, first.span.start);
             let end = line_end(source, last.span.end);
             let block = Span::new(start, end);
+            // Replacing the whole line would take another declaration with it
+            // when the import shares its line (`module a use dep.{used}`).
+            if !source[start as usize..first.span.start as usize]
+                .trim()
+                .is_empty()
+                || !source[last.span.end as usize..end as usize]
+                    .trim()
+                    .is_empty()
+            {
+                return None;
+            }
             // A comment among the imports is about one of them, and moving it
             // is not the compiler's to do. Same refusal as `crate::imports`.
             if trivia

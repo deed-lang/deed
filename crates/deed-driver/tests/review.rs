@@ -3,7 +3,7 @@
 use deed_diagnostics::SourceMap;
 use deed_driver::{
     Checked, check_text,
-    review::{PolicyRule, ReviewPolicy, ReviewReceipt},
+    review::{PolicyRule, ReviewPolicy, ReviewReceipt, review_sources},
 };
 use deed_typeck::Tier;
 
@@ -19,6 +19,17 @@ fn checked(sources: &mut SourceMap, name: &str, text: &str) -> Checked {
             .collect::<Vec<_>>()
     );
     checked
+}
+
+#[test]
+fn importing_a_shipped_module_is_not_new_authority() {
+    let before = ["module app\n\nfn f() -> Int { 1 }\n"];
+    let after = [
+        "module app\n\nuse std/list.{map}\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| n + 1)\n}\n",
+    ];
+    let text = review_sources(&before, &after, None);
+    assert!(text.contains("\"clean\":true"), "{text}");
+    assert!(!text.contains("std/list"), "{text}");
 }
 
 #[test]

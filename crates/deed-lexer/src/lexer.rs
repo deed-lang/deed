@@ -239,8 +239,11 @@ impl<'a> Lexer<'a> {
                 }
                 (Some('/'), Some('/')) => {
                     let start = self.pos;
+                    // `matches!` rather than `==` on purpose: a mutated
+                    // comparison here would never break and hang the lexer,
+                    // which is a worse failure than a wrong token.
                     while let Some(c) = self.peek() {
-                        if c == '\n' {
+                        if matches!(c, '\n' | '\r') {
                             break;
                         }
                         self.bump();
@@ -251,7 +254,10 @@ impl<'a> Lexer<'a> {
                     });
                 }
                 (Some('/'), Some('*')) => self.block_comment(),
-                _ => return self.src[start..self.pos].contains('\n'),
+                _ => {
+                    let skipped = &self.src[start..self.pos];
+                    return skipped.contains('\n') || skipped.contains('\r');
+                }
             }
         }
     }
@@ -374,6 +380,29 @@ impl<'a> Lexer<'a> {
         let digits: String = raw.chars().filter(|&c| c != '_').collect();
         let literal_span = Span::new(start as u32, self.pos as u32);
 
+        // A base prefix (`0x`, `0b`, `0o`) has to be followed by a digit
+        // before any separator. The decimal path cannot begin with `_`
+        // because the lexer only enters it on an ASCII digit.
+        if raw.starts_with('_') {
+            let prefix = &self.src[start..digits_start];
+            self.emit(
+                Diagnostic::error(
+                    codes::MALFORMED_NUMBER,
+                    self.file,
+                    Span::new(digits_start as u32, (digits_start + 1) as u32),
+                    format!("numeric literal has `_` before its first digit after `{prefix}`"),
+                )
+                .with_primary_label("separator before any digit")
+                .with_note(
+                    "digit separators are allowed between and after digits, not before \
+                     the first one",
+                ),
+            );
+            if digits.is_empty() {
+                return TokenKind::Int(0);
+            }
+        }
+
         // `1.5` is three tokens under the ordinary rules: `1`, `.`, `5`. That
         // is deliberate, and it is what makes `40.try` unambiguous with no
         // lookahead, but the reader who wrote a decimal point was never told
@@ -387,10 +416,27 @@ impl<'a> Lexer<'a> {
         // now. `0..10` is untouched: the character after the first dot is
         // another dot.
         if self.peek() == Some('.') && self.peek_second().is_some_and(|c| c.is_ascii_digit()) {
+            let bad_digit = self.first_invalid_digit(digits_start, radix);
             self.bump();
             while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
                 self.bump();
             }
+            if digits.is_empty() {
+                return self.empty_digits_token(start, digits_start, literal_span);
+            }
+            if let Some(bad_offset) = bad_digit {
+                return self.malformed_digit_token(digits_start, bad_offset, literal_span, radix);
+            }
+            let value = match i64::from_str_radix(&digits, radix) {
+                Ok(value) => value,
+                Err(_) => {
+                    if u128::from_str_radix(&digits, radix) != Ok(i64::MAX as u128 + 1) {
+                        self.emit(integer_out_of_range(self.file, literal_span));
+                        return TokenKind::Int(i64::MAX);
+                    }
+                    i64::MAX
+                }
+            };
             let span = Span::new(start as u32, self.pos as u32);
             let text = &self.src[start..self.pos];
             let whole = &self.src[start..literal_span.end as usize];
@@ -415,54 +461,15 @@ impl<'a> Lexer<'a> {
             // would earn a second message, in the same place, saying an
             // expression was expected, which tells the reader nothing they
             // were not just told.
-            return TokenKind::Int(i64::from_str_radix(&digits, radix).unwrap_or(i64::MAX));
+            return TokenKind::Int(value);
         }
 
         if digits.is_empty() {
-            let prefix = &self.src[start..digits_start];
-            self.emit(
-                Diagnostic::error(
-                    codes::MALFORMED_NUMBER,
-                    self.file,
-                    literal_span,
-                    format!("numeric literal has no digits after `{prefix}`"),
-                )
-                .with_primary_label("expected at least one digit"),
-            );
-            return TokenKind::Int(0);
+            return self.empty_digits_token(start, digits_start, literal_span);
         }
 
         if let Some(bad_offset) = self.first_invalid_digit(digits_start, radix) {
-            let bad_char = self.src[bad_offset..].chars().next().unwrap_or('?');
-            let span = Span::new(bad_offset as u32, (bad_offset + bad_char.len_utf8()) as u32);
-            self.emit(
-                Diagnostic::error(
-                    codes::MALFORMED_NUMBER,
-                    self.file,
-                    span,
-                    format!("`{bad_char}` is not a valid digit in base {radix}"),
-                )
-                .with_primary_label("invalid digit")
-                .with_secondary(literal_span, "in this literal")
-                .with_note(match radix {
-                    2 => "binary literals accept `0` and `1`".to_string(),
-                    8 => "octal literals accept `0` through `7`".to_string(),
-                    16 => "hexadecimal literals accept `0` through `9` and `a` through `f`, \
-                           in either case"
-                        .to_string(),
-                    _ => "Deed has no literal suffixes, so `100u8` should be written `100`"
-                        .to_string(),
-                }),
-            );
-            // The digits before the bad one, for the reason the decimal point
-            // has: the reader has just been shown what is wrong with this
-            // literal, and an invalid token would earn them a second message
-            // in the same column saying an expression was expected.
-            let read: String = self.src[digits_start..bad_offset]
-                .chars()
-                .filter(|&c| c != '_')
-                .collect();
-            return TokenKind::Int(i64::from_str_radix(&read, radix).unwrap_or(0));
+            return self.malformed_digit_token(digits_start, bad_offset, literal_span, radix);
         }
 
         match i64::from_str_radix(&digits, radix) {
@@ -482,6 +489,59 @@ impl<'a> Lexer<'a> {
                 TokenKind::Int(i64::MAX)
             }
         }
+    }
+
+    fn empty_digits_token(
+        &mut self,
+        start: usize,
+        digits_start: usize,
+        literal_span: Span,
+    ) -> TokenKind {
+        let prefix = &self.src[start..digits_start];
+        self.emit(
+            Diagnostic::error(
+                codes::MALFORMED_NUMBER,
+                self.file,
+                literal_span,
+                format!("numeric literal has no digits after `{prefix}`"),
+            )
+            .with_primary_label("expected at least one digit"),
+        );
+        TokenKind::Int(0)
+    }
+
+    fn malformed_digit_token(
+        &mut self,
+        digits_start: usize,
+        bad_offset: usize,
+        literal_span: Span,
+        radix: u32,
+    ) -> TokenKind {
+        let bad_char = self.src[bad_offset..].chars().next().unwrap_or('?');
+        let span = Span::new(bad_offset as u32, (bad_offset + bad_char.len_utf8()) as u32);
+        self.emit(
+            Diagnostic::error(
+                codes::MALFORMED_NUMBER,
+                self.file,
+                span,
+                format!("`{bad_char}` is not a valid digit in base {radix}"),
+            )
+            .with_primary_label("invalid digit")
+            .with_secondary(literal_span, "in this literal")
+            .with_note(match radix {
+                2 => "binary literals accept `0` and `1`".to_string(),
+                8 => "octal literals accept `0` through `7`".to_string(),
+                16 => "hexadecimal literals accept `0` through `9` and `a` through `f`, \
+                       in either case"
+                    .to_string(),
+                _ => "Deed has no literal suffixes, so `100u8` should be written `100`".to_string(),
+            }),
+        );
+        let read: String = self.src[digits_start..bad_offset]
+            .chars()
+            .filter(|&c| c != '_')
+            .collect();
+        TokenKind::Int(i64::from_str_radix(&read, radix).unwrap_or(0))
     }
 
     /// Byte offset of the first character in the digit run that is not a valid
@@ -507,7 +567,7 @@ impl<'a> Lexer<'a> {
                 self.unterminated_string(start, "end of file");
                 return TokenKind::Str(value);
             };
-            if c == '\n' {
+            if c == '\n' || c == '\r' {
                 // The newline is left for the trivia skipper, so the next line
                 // still lexes normally instead of being swallowed.
                 self.unterminated_string(start, "end of line");
@@ -561,7 +621,7 @@ impl<'a> Lexer<'a> {
         // Do not consume a newline or quote here. Letting them fall through
         // means the caller reports "unterminated" rather than "bad escape",
         // which is nearly always the real problem.
-        if c == '\n' {
+        if c == '\n' || c == '\r' {
             return None;
         }
         self.bump();

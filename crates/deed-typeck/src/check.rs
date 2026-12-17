@@ -1,4 +1,4 @@
-//! Type checking.
+﻿//! Type checking.
 //!
 //! Bidirectional and local. There is no global inference and no unification
 //! variables, which is a decision worth stating plainly rather than leaving to
@@ -22,7 +22,7 @@ use deed_ast::{
     MatchArm, Module, Outcome, Pattern, Stmt, Type, TypeAlias, UnaryOp,
 };
 use deed_diagnostics::{Applicability, Diagnostic, FileId, Span};
-use deed_resolve::{DefId, DefKind, Resolutions, RowLowering};
+use deed_resolve::{DefId, DefKind, ExportKind, Resolutions, RowLowering};
 
 use crate::codes;
 use crate::facts::{self, Facts, Guarantee, Promise, Range, Truth};
@@ -79,6 +79,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
         facts: Facts::new(),
         refuting: false,
         in_closure: 0,
+        in_contract: false,
         walking: Vec::new(),
         operators: HashMap::new(),
         here: module
@@ -90,6 +91,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
 
     checker.collect(module);
     checker.collect_operators(module);
+    checker.check_duplicate_members(module);
     checker.check_module(module);
 
     Checked {
@@ -222,6 +224,12 @@ struct Signature {
     requires: Option<Rc<Requires>>,
 }
 
+/// The nominal type a variant or record pattern names.
+enum PatternOwner {
+    Local(DefId),
+    External { module: String, name: String },
+}
+
 struct Checker<'a> {
     file: FileId,
     resolutions: &'a Resolutions,
@@ -297,6 +305,8 @@ struct Checker<'a> {
     /// expression, so the count is only ever unwound by the closure that
     /// raised it.
     in_closure: usize,
+    /// Whether the expression being checked is a `where` or `ensures` clause.
+    in_contract: bool,
     /// The binder of each `for` whose body is being checked, innermost last.
     ///
     /// An assignment is refused wherever it appears, but inside a walk the
@@ -540,6 +550,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Refuses a declaration that names one member twice.
+    fn check_duplicate_members(&mut self, module: &Module) {
+        for item in &module.items {
+            match item {
+                Item::Record(record) => self.duplicate_member_names(
+                    record.fields.iter().map(|field| &field.name),
+                    &format!("record `{}`", record.name.name),
+                ),
+                Item::Choice(choice) => {
+                    for variant in &choice.variants {
+                        if let Some(fields) = &variant.fields {
+                            self.duplicate_member_names(
+                                fields.iter().map(|field| &field.name),
+                                &format!("variant `{}`", variant.name.name),
+                            );
+                        }
+                    }
+                }
+                Item::Effect(effect) => self.duplicate_member_names(
+                    effect.operations.iter().map(|operation| &operation.name),
+                    &format!("effect `{}`", effect.name.name),
+                ),
+                Item::Handler(handler) => self.duplicate_member_names(
+                    handler
+                        .operations
+                        .iter()
+                        .map(|operation| &operation.sig.name),
+                    &format!("handler `{}`", handler.name.name),
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    fn duplicate_member_names<'b>(
+        &mut self,
+        names: impl IntoIterator<Item = &'b Ident>,
+        what: &str,
+    ) {
+        let mut seen: HashSet<String> = HashSet::new();
+        for name in names {
+            if !seen.insert(name.name.clone()) {
+                self.emit(
+                    Diagnostic::error(
+                        codes::DUPLICATE_MEMBER,
+                        self.file,
+                        name.span,
+                        format!("`{what}` declares `{}` more than once", name.name),
+                    )
+                    .with_primary_label("declared again here"),
+                );
+            }
+        }
+    }
+
     fn collect(&mut self, module: &'a Module) {
         for (name, params, ret) in io_signatures() {
             let Some(def) = self.resolutions.builtin(name) else {
@@ -752,7 +817,8 @@ impl<'a> Checker<'a> {
                         if let Some(subject) = subject {
                             self.def_types.insert(subject, base);
                         }
-                        self.infer(predicate);
+                        let ty = self.infer(predicate);
+                        self.assign(&ty, &Ty::Bool, Some(predicate), predicate.span(), None);
                     } else {
                         self.declare_type_params(def, &alias.generics);
                         // Force the expansion now so a cycle is reported once,
@@ -2748,6 +2814,8 @@ impl<'a> Checker<'a> {
             .map(Type::span)
             .unwrap_or(function.sig.name.span);
 
+        let was_in_contract = self.in_contract;
+        self.in_contract = true;
         for requirement in &function.contract.requires {
             let ty = self.infer(requirement);
             self.assign(&ty, &Ty::Bool, Some(requirement), requirement.span(), None);
@@ -2784,6 +2852,7 @@ impl<'a> Checker<'a> {
             );
         }
 
+        self.in_contract = was_in_contract;
         self.returns.push((ret.clone(), ret_span));
         self.check_block_against(
             &function.body,
@@ -2964,8 +3033,18 @@ impl<'a> Checker<'a> {
                 } else {
                     outer.clone()
                 };
-                if wanted.is_none() {
-                    self.assign(&then_ty, &Ty::Unit, None, then_branch.span, None);
+                // An `if` with no `else` produces `()` when the condition is
+                // false, whatever its then-branch produces. Checking the
+                // then-branch against what was wanted was not enough: a body
+                // whose tail was `if b { 1 }` in a function returning `Int`
+                // passed and returned `()` when `b` was false.
+                match &wanted {
+                    Some((expected, because)) => {
+                        self.assign(&Ty::Unit, expected, None, then_branch.span, because.clone());
+                    }
+                    None => {
+                        self.assign(&then_ty, &Ty::Unit, None, then_branch.span, None);
+                    }
                 }
                 Ty::Unit
             }
@@ -3013,6 +3092,21 @@ impl<'a> Checker<'a> {
                     None => init_ty,
                 };
                 self.bind_pattern(pattern, &bound);
+                if !self.pattern_always_matches(pattern) {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::REFUTABLE_LET,
+                            self.file,
+                            pattern.span(),
+                            "this pattern does not always match, and a `let` has no second arm",
+                        )
+                        .with_primary_label("this `let` pattern can fail")
+                        .with_note(
+                            "a record has one shape and can be taken apart here; a choice \
+                             variant, a `Result`, a literal or a boolean needs `match`",
+                        ),
+                    );
+                }
 
                 // Naming a value should not lose what was known about it.
                 // Without this, `let n = f()` throws away the contract the
@@ -3408,6 +3502,10 @@ impl<'a> Checker<'a> {
                 if let Some(def) = self.resolutions.resolution(name.span) {
                     return match self.resolutions.def(def).kind {
                         DefKind::Variant => self.variant_ty(def),
+                        DefKind::EffectOp => {
+                            self.not_a_value(name, "an effect operation");
+                            Ty::Unknown
+                        }
                         _ => Ty::Unknown,
                     };
                 }
@@ -3560,8 +3658,35 @@ impl<'a> Checker<'a> {
                 }
             }
 
-            Expr::Old { expr, .. } => self.infer(expr),
-            Expr::Unchanged { .. } => Ty::Bool,
+            Expr::Old { expr, span } => {
+                if !self.in_contract {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::CONTRACT_ONLY,
+                            self.file,
+                            *span,
+                            "`old(...)` names a value on entry, and only a `where` or `ensures` clause has an entry",
+                        )
+                        .with_primary_label("outside a contract"),
+                    );
+                }
+                self.infer(expr)
+            }
+            Expr::Unchanged { span, .. } => {
+                if !self.in_contract {
+                    self.emit(
+                        Diagnostic::error(
+                            codes::CONTRACT_ONLY,
+                            self.file,
+                            *span,
+                            "`unchanged(...)` compares handler state across a call, and only a `where` or `ensures` clause describes a call",
+                        )
+                        .with_primary_label("outside a contract")
+                        .with_note("write it in an `ensures` clause, as `ok => unchanged(Effect)`"),
+                    );
+                }
+                Ty::Bool
+            }
 
             Expr::With { handlers, body, .. } => {
                 for handler in handlers {
@@ -3622,23 +3747,51 @@ impl<'a> Checker<'a> {
         let Some(def) = self.def_of(ident) else {
             return;
         };
-        if self.resolutions.def(def).kind != DefKind::Handler {
-            return;
+        match self.resolutions.def(def).kind {
+            DefKind::Handler => {
+                let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
+                    return;
+                };
+                let state = state.clone();
+                let name = self.types.name_of(def).to_string();
+                let declared_here = self.resolutions.def(def).span;
+                self.check_literal_fields(
+                    &state,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((None, declared_here)),
+                );
+            }
+            DefKind::Import => {
+                let Some(module) = self.resolutions.import_module(def).map(str::to_string) else {
+                    return;
+                };
+                let name = self.resolutions.def(def).name.clone();
+                let Some(SurfaceItem::Handler {
+                    state,
+                    state_spans,
+                    declared: at,
+                }) = self.world.get(&module, &name)
+                else {
+                    return;
+                };
+                let state = state.clone();
+                let state_spans = state_spans.clone();
+                let at = *at;
+                let declared = external_fields(&state, Some((&state_spans, at.file)));
+                self.check_literal_fields(
+                    &declared,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((Some(at.file), at.span)),
+                );
+            }
+            _ => {}
         }
-        let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
-            return;
-        };
-        let state = state.clone();
-        let name = self.types.name_of(def).to_string();
-        let declared_here = self.resolutions.def(def).span;
-        self.check_literal_fields(
-            &state,
-            &[],
-            ident.span,
-            &name,
-            0,
-            Some((None, declared_here)),
-        );
     }
 
     /// Refuses a closure that names the handler state around it.
@@ -4052,6 +4205,94 @@ impl<'a> Checker<'a> {
     ///
     /// The unknown type absorbing is what stands in for the unification
     /// there is none of.
+    /// Whether a value of this type can be folded by `hash`.
+    ///
+    /// The top-level check used to name only a function or capability type
+    /// directly, so a function or capability buried in a list, record, choice
+    /// or `Result` passed `hash` and then failed at run time (or, compiled,
+    /// folded an identity word). The check walks the shape the same way the
+    /// hash itself does. A type parameter is allowed because a generic
+    /// function may hash its parameter without a bound; recursive nominal
+    /// types are visited once, which is enough to check every field.
+    fn is_hashable(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.is_hashable_inner(ty, &mut seen)
+    }
+
+    fn is_hashable_inner(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        if is_capability(ty) {
+            return false;
+        }
+        match ty {
+            Ty::Fn { .. } => false,
+            Ty::List(element) => self.is_hashable_inner(element, seen),
+            Ty::Result(ok, err) => {
+                self.is_hashable_inner(ok, seen) && self.is_hashable_inner(err, seen)
+            }
+            Ty::Named { def, args } => {
+                let key = format!("local:{}", def.index());
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.types.nominal(*def) {
+                    Some(Nominal::Refinement { base, .. }) => self.is_hashable_inner(base, seen),
+                    Some(Nominal::Record { fields }) => {
+                        let bindings = bindings_for(args);
+                        fields.iter().all(|field| {
+                            self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                        })
+                    }
+                    Some(Nominal::Choice { variants }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|field| {
+                                    self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(Nominal::Handler { .. }) => false,
+                    None => true,
+                }
+            }
+            Ty::External { module, name, args } => {
+                let key = format!("external:{module}:{name}");
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.world.get(module, name) {
+                    Some(SurfaceItem::Record { fields, .. }) => {
+                        let bindings = bindings_for(args);
+                        fields
+                            .iter()
+                            .all(|(_, ty)| self.is_hashable_inner(&ty.substitute(&bindings), seen))
+                    }
+                    Some(SurfaceItem::Choice { variants, .. }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|(_, ty)| {
+                                    self.is_hashable_inner(&ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(SurfaceItem::Refinement { base }) => self.is_hashable_inner(base, seen),
+                    Some(SurfaceItem::Handler { .. }) => false,
+                    _ => true,
+                }
+            }
+            Ty::Unknown
+            | Ty::Never
+            | Ty::Unit
+            | Ty::Int
+            | Ty::Str
+            | Ty::Bool
+            | Ty::Param { .. } => true,
+        }
+    }
+
     fn infer_prelude_call(&mut self, name: &str, args: &'a [Expr], span: Span) -> Ty {
         let types: Vec<Ty> = args.iter().map(|arg| self.infer(arg)).collect();
 
@@ -4093,8 +4334,7 @@ impl<'a> Checker<'a> {
         // nothing a program is allowed to know, which is what makes holding
         // one mean something.
         if name == "hash" {
-            let receiver = self.widen(&types[0]);
-            if matches!(receiver, Ty::Fn { .. }) || is_capability(&receiver) {
+            if !self.is_hashable(&types[0]) {
                 let described = self.types.describe(&types[0]);
                 self.emit(
                     Diagnostic::error(
@@ -4634,7 +4874,36 @@ impl<'a> Checker<'a> {
                 .cloned()
             {
                 Some(field) => {
-                    seen.insert(field.name.clone());
+                    if !seen.insert(field.name.clone()) {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::DUPLICATE_FIELD,
+                                self.file,
+                                init.name.span,
+                                format!(
+                                    "`{what}` is given `{}` twice in this literal",
+                                    init.name.name
+                                ),
+                            )
+                            .with_primary_label("given again here")
+                            .with_note(
+                                "each field is written once; the two values would disagree \
+                                 about which one the literal holds",
+                            ),
+                        );
+                        // Still infer the repeated value so a second mistake
+                        // in it is reported, then keep the first as the one
+                        // the literal is checked against.
+                        match &init.value {
+                            Some(value) => {
+                                self.infer(value);
+                            }
+                            None => {
+                                self.ident_ty(&init.name);
+                            }
+                        }
+                        continue;
+                    }
                     let actual = match &init.value {
                         Some(value) => self.infer(value),
                         // Shorthand: the label is also the value.
@@ -4861,8 +5130,25 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    Pattern::Tuple { path, .. } | Pattern::Record { path, .. } => {
+                    Pattern::Tuple { path, .. } => {
                         if let Some(last) = path.last()
+                            && let Some(def) = self.resolutions.resolution(last.span)
+                        {
+                            covered.insert(def);
+                        }
+                    }
+                    Pattern::Record { path, fields, .. } => {
+                        // A variant is covered only when its field patterns
+                        // all match unconditionally. `One { n: 5 }` does not
+                        // cover `One { n: 6 }`.
+                        let covers = fields.iter().all(|field| {
+                            field
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| !self.pattern_contains_test(pattern))
+                        });
+                        if covers
+                            && let Some(last) = path.last()
                             && let Some(def) = self.resolutions.resolution(last.span)
                         {
                             covered.insert(def);
@@ -4944,8 +5230,19 @@ impl<'a> Checker<'a> {
                             catch_all.get_or_insert(pattern.span());
                         }
                     },
-                    Pattern::Tuple { path, .. } | Pattern::Record { path, .. } => {
+                    Pattern::Tuple { path, .. } => {
                         if let Some(last) = path.last() {
+                            covered.insert(last.name.clone());
+                        }
+                    }
+                    Pattern::Record { path, fields, .. } => {
+                        let covers = fields.iter().all(|field| {
+                            field
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| !self.pattern_contains_test(pattern))
+                        });
+                        if covers && let Some(last) = path.last() {
                             covered.insert(last.name.clone());
                         }
                     }
@@ -5010,7 +5307,15 @@ impl<'a> Checker<'a> {
                     Pattern::Path { .. } => {
                         catch_all.get_or_insert(pattern.span());
                     }
-                    Pattern::Tuple { path, .. } => {
+                    Pattern::Tuple { path, elements, .. } => {
+                        // `ok(5)` does not cover `ok(6)`; only an irrefutable
+                        // payload pattern covers the case.
+                        let covers = elements
+                            .iter()
+                            .all(|element| !self.pattern_contains_test(element));
+                        if !covers {
+                            continue;
+                        }
                         let name = path.last().and_then(|last| {
                             let def = self.resolutions.resolution(last.span)?;
                             Some(self.resolutions.def(def).name.clone())
@@ -5064,6 +5369,31 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a pattern contains a test (a literal) somewhere inside it.
+    ///
+    /// Used by exhaustiveness: an arm such as `One { n: 5 }` leaves other
+    /// values of `One` unmatched and so does not cover the variant. A nested
+    /// variant pattern is not treated as a test here: several arms may
+    /// together cover the variants of the nested choice, as `err(TooBig { .. })`
+    /// and `err(Empty)` do.
+    fn pattern_contains_test(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Int { .. }
+            | Pattern::Str { .. }
+            | Pattern::Bool { .. }
+            | Pattern::OneOf { .. } => true,
+            Pattern::Wildcard(_) | Pattern::Path { .. } | Pattern::Error(_) => false,
+            Pattern::Tuple { elements, .. } => elements
+                .iter()
+                .any(|element| self.pattern_contains_test(element)),
+            Pattern::Record { fields, .. } => fields.iter().any(|field| {
+                field
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|pattern| self.pattern_contains_test(pattern))
+            }),
+        }
+    }
     /// The name an `ok(n)` pattern binds, when it binds exactly one.
     fn ok_binding(&self, pattern: &Pattern) -> Option<DefId> {
         let Pattern::Tuple { path, elements, .. } = pattern else {
@@ -5090,13 +5420,24 @@ impl<'a> Checker<'a> {
     fn bind_pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Wildcard(_)
-            | Pattern::Int { .. }
-            | Pattern::Str { .. }
-            | Pattern::Bool { .. }
             // An alternative binds nothing, which the resolver enforces, so
             // there is nothing here to give a type to.
             | Pattern::OneOf { .. }
             | Pattern::Error(_) => {}
+            Pattern::Int { value, span } => {
+                self.check_literal_pattern(ty, Ty::Int, &format!("`{value}`"), *span);
+            }
+            Pattern::Str { value, span } => {
+                self.check_literal_pattern(
+                    ty,
+                    Ty::Str,
+                    &format!("the string `{}`", value.escape_debug()),
+                    *span,
+                );
+            }
+            Pattern::Bool { value, span } => {
+                self.check_literal_pattern(ty, Ty::Bool, &format!("`{value}`"), *span);
+            }
 
             Pattern::Path { segments, .. } => {
                 if let Some(only) = segments.first()
@@ -5105,7 +5446,33 @@ impl<'a> Checker<'a> {
                     && self.resolutions.def(def).kind == DefKind::Local
                 {
                     self.def_types.insert(def, ty.clone());
+                    return;
                 }
+                // A path that names a variant is a test on the scrutinee's
+                // choice, not a binder. A variant of some other choice never
+                // matches this value, and used to check cleanly because a
+                // path pattern binds nothing.
+                let Some(last) = segments.last() else {
+                    return;
+                };
+                let Some(def) = self.resolutions.resolution(last.span) else {
+                    return;
+                };
+                let is_variant = match self.resolutions.def(def).kind {
+                    DefKind::Variant => true,
+                    DefKind::Import => self
+                        .resolutions
+                        .import(def)
+                        .is_some_and(|export| export.kind == ExportKind::Variant),
+                    _ => false,
+                };
+                if !is_variant {
+                    return;
+                }
+                let Some((owner, _)) = self.pattern_owner(def, last) else {
+                    return;
+                };
+                self.check_pattern_owner(ty, &owner, last, "matches");
             }
 
             Pattern::Tuple {
@@ -5114,11 +5481,53 @@ impl<'a> Checker<'a> {
                 span,
             } => self.bind_result_pattern(path, elements, *span, ty),
 
-            Pattern::Record { path, fields, .. } => {
-                let variant_fields = path
-                    .last()
-                    .and_then(|last| self.resolutions.resolution(last.span))
-                    .and_then(|def| self.variant_fields(def));
+            Pattern::Record { path, fields, span } => {
+                let last = path.last();
+                let resolved = last.and_then(|last| {
+                    self.resolutions
+                        .resolution(last.span)
+                        .map(|def| (def, last))
+                });
+                let owned = resolved.and_then(|(def, last)| {
+                    self.pattern_owner(def, last).map(|owner| (def, last, owner))
+                });
+                if let Some((_, last, (owner, declared_fields))) = &owned {
+                    // The pattern names some other choice or record than the
+                    // value being matched; the arm can never be taken.
+                    self.check_pattern_owner(ty, owner, last, "matches");
+                    let widened = self.widen(ty);
+                    let declared = declared_fields.as_deref().unwrap_or(&[]);
+                    if declared.is_empty() && !fields.is_empty() && !widened.absorbs() {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::PATTERN_MISMATCH,
+                                self.file,
+                                *span,
+                                format!("`{}` has no fields, and this pattern names some", last.name),
+                            )
+                            .with_primary_label("this variant carries no fields"),
+                        );
+                    }
+                    for field in fields {
+                        let found = declared
+                            .iter()
+                            .find(|declared| declared.name == field.name.name);
+                        if found.is_none() && !declared.is_empty() && !widened.absorbs() {
+                            self.emit(
+                                Diagnostic::error(
+                                    codes::PATTERN_MISMATCH,
+                                    self.file,
+                                    field.name.span,
+                                    format!("`{}` has no field `{}`", last.name, field.name.name),
+                                )
+                                .with_primary_label("no such field"),
+                            );
+                        }
+                    }
+                }
+                let variant_fields = owned
+                    .as_ref()
+                    .and_then(|(_, _, (_, declared))| declared.clone());
 
                 // What the scrutinee was applied to, so a binder reads at the
                 // type the value actually has. `Some { value }` on an
@@ -5130,7 +5539,26 @@ impl<'a> Checker<'a> {
                     _ => HashMap::new(),
                 };
 
+                let mut seen: HashMap<&str, Span> = HashMap::new();
                 for field in fields {
+                    if let Some(first) = seen.get(field.name.name.as_str()) {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::DUPLICATE_PATTERN_FIELD,
+                                self.file,
+                                field.name.span,
+                                format!("field `{}` is named twice in this pattern", field.name.name),
+                            )
+                            .with_primary_label("named again here")
+                            .with_secondary(*first, "first named here")
+                            .with_note(
+                                "a pattern matches each field once; remove the repeated field",
+                            ),
+                        );
+                    } else {
+                        seen.insert(field.name.name.as_str(), field.name.span);
+                    }
+
                     let field_ty = variant_fields
                         .as_ref()
                         .and_then(|fields| fields.iter().find(|f| f.name == field.name.name))
@@ -5148,6 +5576,196 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether a pattern matches every value of its type.
+    ///
+    /// A `let` has no second arm, so only these patterns may appear there.
+    /// An unresolved name or an error pattern counts as matching to avoid a
+    /// second complaint about one mistake.
+    fn pattern_always_matches(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Wildcard(_) | Pattern::Error(_) => true,
+            Pattern::Path { segments, .. } => {
+                let Some(only) = segments.first() else {
+                    return false;
+                };
+                if segments.len() != 1 {
+                    return false;
+                }
+                match self.def_of(only) {
+                    // A bare variant is refutable, and anything else a path
+                    // resolved to is diagnosed by an earlier pass.
+                    Some(def) => self.resolutions.def(def).kind != DefKind::Variant,
+                    None => true,
+                }
+            }
+            Pattern::Record { path, fields, .. } => {
+                let Some(last) = path.last() else {
+                    return false;
+                };
+                let Some(def) = self.resolutions.resolution(last.span) else {
+                    return true;
+                };
+                let is_record = self.resolutions.def(def).kind == DefKind::Record
+                    || (self.resolutions.def(def).kind == DefKind::Import
+                        && self
+                            .resolutions
+                            .import(def)
+                            .is_some_and(|export| export.kind == ExportKind::Record));
+                if !is_record {
+                    return false;
+                }
+                fields.iter().all(|field| {
+                    field
+                        .pattern
+                        .as_ref()
+                        .is_none_or(|pattern| self.pattern_always_matches(pattern))
+                })
+            }
+            Pattern::Int { .. }
+            | Pattern::Str { .. }
+            | Pattern::Bool { .. }
+            | Pattern::Tuple { .. }
+            | Pattern::OneOf { .. } => false,
+        }
+    }
+
+    /// Which choice or record a variant or record pattern names, and the
+    /// fields it declares.
+    fn pattern_owner(
+        &self,
+        def: DefId,
+        last: &Ident,
+    ) -> Option<(PatternOwner, Option<Vec<FieldTy>>)> {
+        let data = self.resolutions.def(def);
+        match data.kind {
+            DefKind::Record => {
+                let fields = self.variant_fields(def)?;
+                Some((PatternOwner::Local(def), Some(fields)))
+            }
+            DefKind::Variant => {
+                let parent = data.parent?;
+                Some((PatternOwner::Local(parent), self.variant_fields(def)))
+            }
+            DefKind::Import => {
+                let module = self.resolutions.import_module(def)?.to_string();
+                let export = self.resolutions.import(def)?;
+                let surface = self.world.get(&module, &last.name)?;
+                match (export.kind, surface) {
+                    (ExportKind::Record, SurfaceItem::Record { fields, .. }) => {
+                        let fields = fields
+                            .iter()
+                            .map(|(name, ty)| FieldTy {
+                                name: name.clone(),
+                                ty: ty.clone(),
+                                span: Span::at(0),
+                                file: None,
+                            })
+                            .collect();
+                        Some((
+                            PatternOwner::External {
+                                module,
+                                name: last.name.clone(),
+                            },
+                            Some(fields),
+                        ))
+                    }
+                    (ExportKind::Variant, SurfaceItem::Variant { choice, fields, .. }) => {
+                        let fields = fields.as_ref().map(|fields| {
+                            fields
+                                .iter()
+                                .map(|(name, ty)| FieldTy {
+                                    name: name.clone(),
+                                    ty: ty.clone(),
+                                    span: Span::at(0),
+                                    file: None,
+                                })
+                                .collect()
+                        });
+                        Some((
+                            PatternOwner::External {
+                                module,
+                                name: choice.to_string(),
+                            },
+                            fields,
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports a pattern naming a choice or record other than the one the
+    /// scrutinee has. A refinement widens to its base, and an unknown
+    /// scrutinee stays quiet because a diagnostic is already on its way.
+    fn check_pattern_owner(&mut self, ty: &Ty, owner: &PatternOwner, last: &Ident, verb: &str) {
+        let widened = self.widen(ty);
+        if widened.absorbs() {
+            return;
+        }
+        let matches = match (owner, &widened) {
+            (PatternOwner::Local(def), Ty::Named { def: found, .. }) => def == found,
+            (
+                PatternOwner::External { module, name },
+                Ty::External {
+                    module: found_module,
+                    name: found_name,
+                    ..
+                },
+            ) => module.as_str() == found_module.as_ref() && name.as_str() == found_name.as_ref(),
+            _ => false,
+        };
+        if matches {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        let expected = match owner {
+            PatternOwner::Local(def) => {
+                let data = self.resolutions.def(*def);
+                match data.kind {
+                    DefKind::Choice => format!("a variant of `{}`", data.name),
+                    _ => format!("the record `{}`", data.name),
+                }
+            }
+            PatternOwner::External { name, .. } => format!("`{name}`"),
+        };
+        self.emit(
+            Diagnostic::error(
+                codes::PATTERN_MISMATCH,
+                self.file,
+                last.span,
+                format!("`{}` {verb} {expected}, and this is {described}", last.name),
+            )
+            .with_primary_label("cannot match this type"),
+        );
+    }
+
+    /// Whether a literal pattern can match a value of `ty` at all.
+    ///
+    /// Naming what the literal is (`5`, `"five"`, `true`) against a scrutinee
+    /// of a different type used to check cleanly because a literal pattern has
+    /// no binders for `bind_pattern` to type; the arm then never matched. A
+    /// refinement widens to its base here as everywhere else, and an unknown
+    /// scrutinee stays quiet because a diagnostic is already on its way.
+    fn check_literal_pattern(&mut self, ty: &Ty, expected: Ty, written: &str, span: Span) {
+        let widened = self.widen(ty);
+        if widened.absorbs() || widened == expected {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        let expected = self.types.describe(&expected);
+        self.emit(
+            Diagnostic::error(
+                codes::PATTERN_MISMATCH,
+                self.file,
+                span,
+                format!("{written} can only match {expected}, and this is {described}"),
+            )
+            .with_primary_label("cannot match this type"),
+        );
     }
 
     /// `ok(x)` and `err(e)`, the only patterns that carry a value positionally.

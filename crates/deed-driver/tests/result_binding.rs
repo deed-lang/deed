@@ -60,6 +60,72 @@ fn rendered(sources: &SourceMap, diagnostics: &[Diagnostic]) -> String {
 
 // -- typing ----------------------------------------------------------------
 
+/// A pattern's inner pieces are conditions as well as binders: a literal,
+/// nested record or nested variant only matches when the value inside says so.
+/// They used to be ignored, so `One { n: 5 }` matched every `One`.
+#[test]
+fn nested_patterns_filter_what_they_describe() {
+    let (sources, outcomes) = run("\
+module a
+
+choice Shape {
+    Dot,
+    Box { size: Inner },
+}
+
+record Inner {
+    depth: Int,
+}
+
+choice Counted {
+    One { n: Int },
+}
+
+fn shape_of(shape: Shape) -> Int {
+    match shape {
+        Dot => 0,
+        Box { size: Inner { depth: 7 } } => 70,
+        Box { size: Inner { depth } } => depth,
+    }
+}
+
+fn counted(c: Counted) -> String {
+    match c {
+        One { n: 5 } => \"five\",
+        One { n } => \"other \" + to_string(n),
+    }
+}
+
+fn result_of(r: Result<Int, String>) -> String {
+    match r {
+        ok(5) => \"five\",
+        ok(n) => \"ok \" + to_string(n),
+        err(\"no\") => \"no\",
+        err(why) => why,
+    }
+}
+
+test \"inner patterns are tested, not only named\" {
+    assert shape_of(Box { size: Inner { depth: 7 } }) == 70
+    assert shape_of(Box { size: Inner { depth: 8 } }) == 8
+    assert shape_of(Dot) == 0
+    assert counted(One { n: 5 }) == \"five\"
+    assert counted(One { n: 6 }) == \"other 6\"
+    assert result_of(ok(5)) == \"five\"
+    assert result_of(ok(6)) == \"ok 6\"
+    assert result_of(err(\"no\")) == \"no\"
+    assert result_of(err(\"why\")) == \"why\"
+}
+");
+    assert_eq!(outcomes.len(), 1, "one test block");
+    if let Some(failure) = &outcomes[0].failure {
+        panic!(
+            "nested pattern filters should hold:\n{}",
+            render_human(&sources, failure)
+        );
+    }
+}
+
 #[test]
 fn a_pure_function_can_state_what_it_returns() {
     check_ok(
