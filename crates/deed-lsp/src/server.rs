@@ -2175,6 +2175,34 @@ fn kind_of(kind: DefKind) -> i64 {
     }
 }
 
+/// How many bytes a nested block comment occupies, starting at `/*`.
+///
+/// The slice walks forward one matched pattern at a time rather than an index
+/// by arithmetic, so every arm that consumes text makes progress.
+fn skip_block_comment(mut rest: &[u8]) -> usize {
+    let total = rest.len();
+    let mut depth = 1usize;
+    match rest {
+        [_, _, tail @ ..] => rest = tail,
+        _ => return total,
+    }
+    while depth > 0 {
+        match rest {
+            [b'/', b'*', tail @ ..] => {
+                depth += 1;
+                rest = tail;
+            }
+            [b'*', b'/', tail @ ..] => {
+                depth -= 1;
+                rest = tail;
+            }
+            [_, tail @ ..] => rest = tail,
+            [] => break,
+        }
+    }
+    total - rest.len()
+}
+
 /// The name being called and the argument index, for the innermost call the
 /// cursor is inside.
 ///
@@ -2212,19 +2240,9 @@ fn call_site(before: &str) -> Option<(u32, usize)> {
             // comment in an argument list from closing the call or starting
             // a phantom string that swallowed the rest of the call.
             b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                let mut depth = 1usize;
-                at += 2;
-                while at < bytes.len() && depth > 0 {
-                    if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'*') {
-                        depth += 1;
-                        at += 2;
-                    } else if bytes[at] == b'*' && bytes.get(at + 1) == Some(&b'/') {
-                        depth -= 1;
-                        at += 2;
-                    } else {
-                        at += 1;
-                    }
-                }
+                let rest = &bytes[at..];
+                let after = &rest[skip_block_comment(rest)..];
+                at = bytes.len() - after.len();
                 continue;
             }
             opener @ (b'(' | b'[' | b'{') => open.push((opener, at, 0)),
