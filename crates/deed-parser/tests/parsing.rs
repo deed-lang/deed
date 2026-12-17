@@ -2765,6 +2765,65 @@ fn only_an_outcome_with_an_arrow_after_it_is_this_mistake() {
     );
 }
 
+/// A line break ends an expression, so `return` with no value on its line
+/// must not consume the first expression of the next statement. Before this,
+/// `return` followed by `let` was a syntax error and `return` followed by `5`
+/// silently became `return 5`.
+#[test]
+fn a_bare_return_does_not_swallow_the_next_line() {
+    let parsed = parse_ok("module a\n\nfn f() -> () {\n    return\n    let x = 1\n    x\n}\n");
+    let Item::Function(function) = &parsed.module.items[0] else {
+        panic!("expected a function");
+    };
+    assert!(
+        matches!(function.body.stmts[0], Stmt::Return { value: None, .. }),
+        "{:?}",
+        function.body.stmts[0]
+    );
+    assert!(
+        matches!(function.body.stmts[1], Stmt::Let { .. }),
+        "{:?}",
+        function.body.stmts[1]
+    );
+    assert!(function.body.tail.is_some());
+
+    let parsed = parse_ok("module a\n\nfn f() -> () {\n    return\n    5\n}\n");
+    let Item::Function(function) = &parsed.module.items[0] else {
+        panic!("expected a function");
+    };
+    assert!(matches!(
+        function.body.stmts[0],
+        Stmt::Return { value: None, .. }
+    ));
+    assert!(matches!(
+        function.body.tail.as_deref(),
+        Some(Expr::Int { value: 5, .. })
+    ));
+
+    let parsed = parse_ok("module a\n\nfn f() -> Int {\n    return 5\n}\n");
+    let Item::Function(function) = &parsed.module.items[0] else {
+        panic!("expected a function");
+    };
+    assert!(matches!(
+        function.body.stmts[0],
+        Stmt::Return { value: Some(_), .. }
+    ));
+
+    for source in [
+        "module a\n\nfn f() -> () { return }\n",
+        "module a\n\nfn f() -> () {\n    return;\n}\n",
+    ] {
+        let parsed = parse_ok(source);
+        let Item::Function(function) = &parsed.module.items[0] else {
+            panic!("expected a function");
+        };
+        assert!(matches!(
+            function.body.stmts[0],
+            Stmt::Return { value: None, .. }
+        ));
+    }
+}
+
 /// Deep nesting used to overflow the host stack and kill the process instead
 /// of producing a diagnostic. It is reported once and the rest of the file is
 /// not allowed to compound it.
