@@ -33,6 +33,8 @@ pub enum Refused {
     Outside,
     /// Nothing is there, which is not an attack, just an absence.
     Missing,
+    /// A name Windows treats as a device rather than a file in the directory.
+    Reserved,
     /// A name Windows silently rewrites or reads as an alternate data stream.
     Rewritten,
 }
@@ -55,11 +57,31 @@ impl Refused {
                 format!("`{name}` resolves outside the directory, so it is refused")
             }
             Refused::Missing => format!("`{name}` is not there"),
+            Refused::Reserved => {
+                format!("`{name}` is a device name, not a file inside the directory")
+            }
             Refused::Rewritten => {
                 format!("`{name}` is not the name of one file on Windows, so it is refused")
             }
         }
     }
+}
+
+/// Whether a name is one of the DOS device names Windows reserves.
+///
+/// Checked on every platform, like the separator rule above: two platforms
+/// disagreeing about what a name means is how a directory sandbox holds on one
+/// and not the other. A name before the first dot is what decides it, so
+/// `NUL.txt` is the device too, and trailing spaces and dots are ignored the
+/// way Windows ignores them.
+fn reserved_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4 && matches!(&bytes[..3], b"COM" | b"LPT") && matches!(bytes[3], b'1'..=b'9')
 }
 
 /// Checks a name without touching the filesystem.
@@ -86,6 +108,9 @@ fn check_name(name: &str) -> Result<(), Refused> {
     // separator is: a name has to mean one thing on every platform.
     if name.contains(':') || name.ends_with('.') || name.ends_with(' ') {
         return Err(Refused::Rewritten);
+    }
+    if reserved_device(name) {
+        return Err(Refused::Reserved);
     }
 
     let path = Path::new(name);
@@ -143,8 +168,16 @@ pub fn resolve_new(root: &Path, name: &str) -> Result<PathBuf, Refused> {
         // Something is there and it points out of the directory. A symlink is
         // the way this happens and it is the reason the check exists.
         Ok(_) => Err(Refused::Outside),
-        // Nothing is there, which is the ordinary case for a new file.
-        Err(_) => Ok(joined),
+        // Canonicalize also fails for a dangling symlink, because its target
+        // does not exist. Writing through such a symlink creates the target,
+        // and if it points outside the root that is a write outside the
+        // sandbox. Anything that is a symlink and cannot be resolved is
+        // refused rather than trusted.
+        Err(_) => match std::fs::symlink_metadata(&joined) {
+            Ok(metadata) if metadata.file_type().is_symlink() => Err(Refused::Outside),
+            // Nothing is there, which is the ordinary case for a new file.
+            _ => Ok(joined),
+        },
     }
 }
 
@@ -195,6 +228,23 @@ mod tests {
             );
         }
         for name in [".hidden", "a.b.c", "name_with_underscore"] {
+            assert!(check_name(name).is_ok(), "`{name}` is an ordinary name");
+        }
+    }
+
+    #[test]
+    fn windows_device_names_are_refused_everywhere() {
+        for name in [
+            "NUL", "nul", "NUL.txt", "NUL .txt", "CON", "con.log", "PRN", "AUX", "COM1", "com9",
+            "LPT1", "lpt9.txt",
+        ] {
+            assert_eq!(
+                check_name(name),
+                Err(Refused::Reserved),
+                "`{name}` names a device on Windows, not a file"
+            );
+        }
+        for name in ["COM0", "COM10", "LPT0", "console", "nulldevice"] {
             assert!(check_name(name).is_ok(), "`{name}` is an ordinary name");
         }
     }
@@ -293,6 +343,27 @@ mod tests {
         std::fs::remove_dir_all(outside).ok();
     }
 
+    #[test]
+    fn writing_through_a_dangling_symlink_is_refused() {
+        // A symlink whose target does not exist yet used to fall through the
+        // `canonicalize` error to `Ok(joined)`, and the write that followed
+        // created the target wherever the link pointed. Symlink creation is
+        // privileged on some Windows configurations, so skip honestly there.
+        let Some((dir, outside)) = dangling_symlink_escape("dangling") else {
+            return;
+        };
+
+        let root = root(&dir).unwrap();
+        assert_eq!(resolve_new(&root, "escape"), Err(Refused::Outside));
+        assert!(
+            !outside.exists(),
+            "resolution must not create or accept the outside target"
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(outside).ok();
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -301,6 +372,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("deed-sandbox-{tag}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A directory containing a symlink to a path that does not exist yet, if
+    /// the platform allows making one.
+    fn dangling_symlink_escape(tag: &str) -> Option<(PathBuf, PathBuf)> {
+        let dir = scratch(tag);
+        let outside = scratch(&format!("{tag}-outside")).join("not-yet.txt");
+        let link = dir.join("escape");
+
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+
+        if made {
+            Some((dir, outside))
+        } else {
+            std::fs::remove_dir_all(dir).ok();
+            if let Some(parent) = outside.parent() {
+                std::fs::remove_dir_all(parent).ok();
+            }
+            None
+        }
     }
 
     /// A directory containing a symlink to somewhere outside it, if the
