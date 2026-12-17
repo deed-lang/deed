@@ -589,6 +589,31 @@ fn generated_layouts_feed_the_formatter_properties() {
 // -- broken input ----------------------------------------------------------
 
 #[test]
+fn call_and_assignment_prefixes_count_characters_for_wrapping() {
+    let mut items = vec!["1"; 28];
+    items[0] = "11";
+    let list = format!("[{}]", items.join(", "));
+    assert_eq!(list.chars().count(), 85);
+    let source = format!("module a\n\nfn f(xs: List<Int>) -> Int {{\n    f({list})\n}}\n");
+    let rendered = fmt(&source);
+    assert!(
+        rendered.contains("    f([\n"),
+        "a 92-column call should wrap:\n{rendered}"
+    );
+
+    let list = format!("[{}]", vec!["1"; 26].join(", "));
+    assert_eq!(list.chars().count(), 78);
+    let source = format!(
+        "module a\n\neffect E {{\n    fn go() -> ()\n}}\n\nhandler H implements E {{\n    state xs: List<Int>\n\n    fn go() -> () {{\n        xs = {list}\n    }}\n}}\n"
+    );
+    let rendered = fmt(&source);
+    assert!(
+        rendered.contains("        xs = [\n"),
+        "a 91-column assignment should wrap:\n{rendered}"
+    );
+}
+
+#[test]
 fn a_file_that_does_not_parse_is_refused() {
     let source = "module a\n\nfn f( -> Int {\n";
     let mut sources = SourceMap::new();

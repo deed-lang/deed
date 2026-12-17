@@ -498,9 +498,13 @@ impl Printer<'_> {
     /// 1. everything on one line
     /// 2. the return type on its own line
     /// 3. one parameter per line as well
+    fn indent_width(&self) -> usize {
+        INDENT.repeat(self.indent).chars().count()
+    }
+
     fn signature(&mut self, sig: &FnSig, contract: &Contract) {
         let one_line = self.signature_line(sig);
-        let width = self.indent * INDENT.len() + one_line.chars().count();
+        let width = self.indent_width() + one_line.chars().count();
 
         if width <= WIDTH {
             self.line_start();
@@ -513,7 +517,7 @@ impl Printer<'_> {
                 type_params(&sig.generics, &sig.rows),
                 params.join(", ")
             );
-            let head_width = self.indent * INDENT.len() + head.chars().count();
+            let head_width = self.indent_width() + head.chars().count();
 
             if head_width <= WIDTH {
                 self.line_start();
