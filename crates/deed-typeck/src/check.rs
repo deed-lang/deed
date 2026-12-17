@@ -90,6 +90,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
 
     checker.collect(module);
     checker.collect_operators(module);
+    checker.check_duplicate_members(module);
     checker.check_module(module);
 
     Checked {
@@ -543,6 +544,61 @@ impl<'a> Checker<'a> {
 
         for (key, target) in found {
             self.operators.entry(key).or_insert(target);
+        }
+    }
+
+    /// Refuses a declaration that names one member twice.
+    fn check_duplicate_members(&mut self, module: &Module) {
+        for item in &module.items {
+            match item {
+                Item::Record(record) => self.duplicate_member_names(
+                    record.fields.iter().map(|field| &field.name),
+                    &format!("record `{}`", record.name.name),
+                ),
+                Item::Choice(choice) => {
+                    for variant in &choice.variants {
+                        if let Some(fields) = &variant.fields {
+                            self.duplicate_member_names(
+                                fields.iter().map(|field| &field.name),
+                                &format!("variant `{}`", variant.name.name),
+                            );
+                        }
+                    }
+                }
+                Item::Effect(effect) => self.duplicate_member_names(
+                    effect.operations.iter().map(|operation| &operation.name),
+                    &format!("effect `{}`", effect.name.name),
+                ),
+                Item::Handler(handler) => self.duplicate_member_names(
+                    handler
+                        .operations
+                        .iter()
+                        .map(|operation| &operation.sig.name),
+                    &format!("handler `{}`", handler.name.name),
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    fn duplicate_member_names<'b>(
+        &mut self,
+        names: impl IntoIterator<Item = &'b Ident>,
+        what: &str,
+    ) {
+        let mut seen: HashSet<String> = HashSet::new();
+        for name in names {
+            if !seen.insert(name.name.clone()) {
+                self.emit(
+                    Diagnostic::error(
+                        codes::DUPLICATE_MEMBER,
+                        self.file,
+                        name.span,
+                        format!("`{what}` declares `{}` more than once", name.name),
+                    )
+                    .with_primary_label("declared again here"),
+                );
+            }
         }
     }
 

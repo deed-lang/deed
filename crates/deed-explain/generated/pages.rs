@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4035",
+        name: "DUPLICATE_MEMBER",
+        text: "A record, variant, effect or handler that declares one member name twice.\n\nTwo fields with one name make a literal, a field read and a pattern each\nchoose between them silently; two effect operations or two handler bodies\nwith one name make a call choose. The resolver catches two top-level\ndeclarations with one name and two bindings with one name, but never\nlooked inside a declaration's own member list.",
+        example: Some("module a\n\nrecord P { a: Int, a: Int }\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4034",
         name: "DUPLICATE_FIELD",
         text: "A record or variant literal that gives the same field twice.\n\nThe two values disagree silently: the interpreter keeps the last and the\ncompiled backend reads the first, and `check_literal_fields` tracked which\nfields were seen for the missing-field check without noticing a repeat.",
