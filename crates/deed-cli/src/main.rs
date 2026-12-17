@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use deed_ast::Item;
-use deed_diagnostics::{Diagnostic, FileId, SourceMap, render_human};
+use deed_diagnostics::{Diagnostic, FileId, SourceMap, render_human, render_json};
 use deed_driver::review::{PolicyVerdict, ReviewPolicy, ReviewReceipt};
 use deed_driver::{Checked, ObligationReport};
 use deed_interp::{PropertyAttempt, PropertyConfig, PropertyInterpreter, RuntimeProfile};
@@ -544,7 +544,14 @@ fn run_check(args: CheckArgs) -> ExitCode {
         .any(Diagnostic::is_error);
     for diagnostics in &manifest_diagnostics {
         for diagnostic in diagnostics {
-            if let Err(error) = writeln!(out, "{}", render_human(&sources, diagnostic)) {
+            let line = match args.format {
+                Format::Human => render_human(&sources, diagnostic),
+                Format::Json => format!(
+                    "{{\"kind\":\"diagnostic\",\"diagnostic\":{}}}",
+                    render_json(&sources, diagnostic)
+                ),
+            };
+            if let Err(error) = writeln!(out, "{line}") {
                 eprintln!("error: {error}");
                 return ExitCode::from(EXIT_USAGE);
             }
