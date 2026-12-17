@@ -950,9 +950,9 @@ fn component_exports<'a>(
     Ok(exports)
 }
 
-fn lift_all<'a>(
+fn lift_all(
     program: &deed_mir::Program,
-    functions: &[&'a deed_mir::Function],
+    functions: &[&deed_mir::Function],
 ) -> Result<Crossings, String> {
     let mut lifted = Vec::new();
     for function in functions {
