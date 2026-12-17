@@ -4092,7 +4092,6 @@ impl<'a> Checker<'a> {
                         })
                     }
                     Some(SurfaceItem::Refinement { base }) => self.is_hashable_inner(base, seen),
-                    Some(SurfaceItem::Alias { target, .. }) => self.is_hashable_inner(target, seen),
                     Some(SurfaceItem::Handler { .. }) => false,
                     _ => true,
                 }

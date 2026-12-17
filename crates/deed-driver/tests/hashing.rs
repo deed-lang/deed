@@ -243,6 +243,40 @@ fn a_function_or_capability_inside_another_value_cannot_be_hashed() {
     );
 }
 
+fn refused_with(library: &str, source: &str) -> Vec<String> {
+    let mut sources = SourceMap::new();
+    let subject = sources.add("probe.deed".to_string(), source.to_string());
+    let dep = sources.add("library.deed".to_string(), library.to_string());
+    let checks = check_all(&sources, &[subject, dep]);
+    checks
+        .iter()
+        .flat_map(|one| one.diagnostics.iter())
+        .filter(|diagnostic| diagnostic.is_error())
+        .map(|diagnostic| diagnostic.code.to_string())
+        .collect()
+}
+
+#[test]
+fn nested_unhashable_types_across_modules_are_refused() {
+    let library = "module other\n\n\
+         record Holder { out: Console }\n\n\
+         choice Maybe { None, Some { out: Console } }\n\n\
+         type Step = List<Fn(Int) -> Int> where true\n\n\
+         effect E { fn op() -> () }\n\n\
+         handler H implements E { fn op() -> () {} }\n";
+    for source in [
+        "module a\n\nuse other.{Holder}\n\nfn answer(h: Holder) -> Int { hash(h) }\n",
+        "module a\n\nuse other.{Maybe}\n\nfn answer(m: Maybe) -> Int { hash(m) }\n",
+        "module a\n\nuse other.{Step}\n\nfn answer(s: Step) -> Int { hash(s) }\n",
+        "module a\n\nuse other.{H}\n\nfn answer() -> Int { hash(H) }\n",
+    ] {
+        assert!(
+            refused_with(library, source).contains(&"DEED4032".to_string()),
+            "{source} should be refused"
+        );
+    }
+}
+
 /// One argument, because a hash is about one value.
 #[test]
 fn hash_takes_one_thing() {
