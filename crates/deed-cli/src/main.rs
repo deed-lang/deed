@@ -95,7 +95,10 @@ fn run_review(args: ReviewArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let receipt = ReviewReceipt::between(&before.checks, &after.checks);
+    let receipt = ReviewReceipt::between(
+        &before.checks[..before.subjects],
+        &after.checks[..after.subjects],
+    );
     let policy = ReviewPolicy {
         deny_new_authority: args.deny_new_authority,
         deny_weaker_promises: args.deny_weaker_promises,
@@ -415,6 +418,7 @@ fn resolve_module_set(mut files: Vec<PathBuf>) -> Result<ResolvedModuleSet, Stri
 struct CheckedModuleSet {
     sources: SourceMap,
     checks: Vec<Checked>,
+    subjects: usize,
     manifest_diagnostics: Vec<Vec<Diagnostic>>,
 }
 
@@ -458,6 +462,7 @@ fn check_module_set(resolved: &mut ResolvedModuleSet) -> Result<CheckedModuleSet
     Ok(CheckedModuleSet {
         sources,
         checks,
+        subjects: resolved.subject,
         manifest_diagnostics,
     })
 }
@@ -520,6 +525,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
         sources,
         checks,
         manifest_diagnostics,
+        ..
     } = match check_module_set(&mut resolved) {
         Ok(checked) => checked,
         Err(error) => {
