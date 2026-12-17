@@ -5286,6 +5286,10 @@ impl<'a> Checker<'a> {
         }
 
         let widened = self.widen(scrutinee);
+        if matches!(widened, Ty::Int | Ty::Str | Ty::Bool) {
+            self.check_primitive_exhaustive(&widened, arms, span);
+            return;
+        }
         if let Some(SurfaceItem::Choice { variants, .. }) = self.external_item(&widened) {
             let names: Vec<String> = variants.iter().map(|v| v.name.clone()).collect();
             let choice = self.types.describe(&widened);
@@ -5390,6 +5394,84 @@ impl<'a> Checker<'a> {
                 )),
             );
         }
+    }
+
+    /// Exhaustiveness for the primitive scrutinees: `Int`, `Str` and `Bool`.
+    ///
+    /// A `match` on one of these used to pass with no catch-all arm, because
+    /// only choices and `Result` were checked. A failed test run then reached
+    /// "no arm of this match accepted `2`". `Int` and `Str` have more values
+    /// than literal arms can list, so they need an arm that always matches;
+    /// `Bool` is finite and can name both values or fall back to one.
+    fn check_primitive_exhaustive(&mut self, scrutinee: &Ty, arms: &[MatchArm], span: Span) {
+        let mut catch_all = false;
+        let mut booleans: HashSet<bool> = HashSet::new();
+        let mut saw_error = false;
+
+        for arm in arms {
+            for pattern in alternatives_of(&arm.pattern) {
+                match pattern {
+                    Pattern::Wildcard(_) => catch_all = true,
+                    Pattern::Path { segments, .. } => {
+                        let is_variant = segments.last().is_some_and(|last| {
+                            self.resolutions.resolution(last.span).is_some_and(|def| {
+                                self.resolutions.def(def).kind == DefKind::Variant
+                            })
+                        });
+                        if !is_variant {
+                            // A local binding matches any value.
+                            catch_all = true;
+                        }
+                    }
+                    Pattern::Bool { value, .. } => {
+                        booleans.insert(*value);
+                    }
+                    Pattern::Error(_) => saw_error = true,
+                    _ => {}
+                }
+            }
+        }
+
+        if catch_all || saw_error {
+            return;
+        }
+
+        if matches!(scrutinee, Ty::Bool) {
+            let missing: Vec<&str> = [false, true]
+                .into_iter()
+                .filter(|value| !booleans.contains(value))
+                .map(|value| if value { "true" } else { "false" })
+                .collect();
+            if !missing.is_empty() {
+                self.emit(
+                    Diagnostic::error(
+                        codes::NON_EXHAUSTIVE_MATCH,
+                        self.file,
+                        span,
+                        format!("this match does not cover {}", list(&missing)),
+                    )
+                    .with_primary_label("not exhaustive")
+                    .with_note(
+                        "a `Bool` match needs an arm for `true` and one for `false`, or a `_` arm",
+                    ),
+                );
+            }
+            return;
+        }
+
+        let name = self.types.describe(scrutinee);
+        self.emit(
+            Diagnostic::error(
+                codes::NON_EXHAUSTIVE_MATCH,
+                self.file,
+                span,
+                format!("this match on {name} has no arm that matches every value"),
+            )
+            .with_primary_label("not exhaustive")
+            .with_note(format!(
+                "{name} has more values than literal arms can list; add a `_` arm"
+            )),
+        );
     }
 
     /// Exhaustiveness for a choice declared in another module.
