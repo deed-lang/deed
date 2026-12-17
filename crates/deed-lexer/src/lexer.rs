@@ -410,10 +410,27 @@ impl<'a> Lexer<'a> {
         // now. `0..10` is untouched: the character after the first dot is
         // another dot.
         if self.peek() == Some('.') && self.peek_second().is_some_and(|c| c.is_ascii_digit()) {
+            let bad_digit = self.first_invalid_digit(digits_start, radix);
             self.bump();
             while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
                 self.bump();
             }
+            if digits.is_empty() {
+                return self.empty_digits_token(start, digits_start, literal_span);
+            }
+            if let Some(bad_offset) = bad_digit {
+                return self.malformed_digit_token(digits_start, bad_offset, literal_span, radix);
+            }
+            let value = match i64::from_str_radix(&digits, radix) {
+                Ok(value) => value,
+                Err(_) => {
+                    if u128::from_str_radix(&digits, radix) != Ok(i64::MAX as u128 + 1) {
+                        self.emit(integer_out_of_range(self.file, literal_span));
+                        return TokenKind::Int(i64::MAX);
+                    }
+                    i64::MAX
+                }
+            };
             let span = Span::new(start as u32, self.pos as u32);
             let text = &self.src[start..self.pos];
             let whole = &self.src[start..literal_span.end as usize];
@@ -438,54 +455,15 @@ impl<'a> Lexer<'a> {
             // would earn a second message, in the same place, saying an
             // expression was expected, which tells the reader nothing they
             // were not just told.
-            return TokenKind::Int(i64::from_str_radix(&digits, radix).unwrap_or(i64::MAX));
+            return TokenKind::Int(value);
         }
 
         if digits.is_empty() {
-            let prefix = &self.src[start..digits_start];
-            self.emit(
-                Diagnostic::error(
-                    codes::MALFORMED_NUMBER,
-                    self.file,
-                    literal_span,
-                    format!("numeric literal has no digits after `{prefix}`"),
-                )
-                .with_primary_label("expected at least one digit"),
-            );
-            return TokenKind::Int(0);
+            return self.empty_digits_token(start, digits_start, literal_span);
         }
 
         if let Some(bad_offset) = self.first_invalid_digit(digits_start, radix) {
-            let bad_char = self.src[bad_offset..].chars().next().unwrap_or('?');
-            let span = Span::new(bad_offset as u32, (bad_offset + bad_char.len_utf8()) as u32);
-            self.emit(
-                Diagnostic::error(
-                    codes::MALFORMED_NUMBER,
-                    self.file,
-                    span,
-                    format!("`{bad_char}` is not a valid digit in base {radix}"),
-                )
-                .with_primary_label("invalid digit")
-                .with_secondary(literal_span, "in this literal")
-                .with_note(match radix {
-                    2 => "binary literals accept `0` and `1`".to_string(),
-                    8 => "octal literals accept `0` through `7`".to_string(),
-                    16 => "hexadecimal literals accept `0` through `9` and `a` through `f`, \
-                           in either case"
-                        .to_string(),
-                    _ => "Deed has no literal suffixes, so `100u8` should be written `100`"
-                        .to_string(),
-                }),
-            );
-            // The digits before the bad one, for the reason the decimal point
-            // has: the reader has just been shown what is wrong with this
-            // literal, and an invalid token would earn them a second message
-            // in the same column saying an expression was expected.
-            let read: String = self.src[digits_start..bad_offset]
-                .chars()
-                .filter(|&c| c != '_')
-                .collect();
-            return TokenKind::Int(i64::from_str_radix(&read, radix).unwrap_or(0));
+            return self.malformed_digit_token(digits_start, bad_offset, literal_span, radix);
         }
 
         match i64::from_str_radix(&digits, radix) {
@@ -505,6 +483,59 @@ impl<'a> Lexer<'a> {
                 TokenKind::Int(i64::MAX)
             }
         }
+    }
+
+    fn empty_digits_token(
+        &mut self,
+        start: usize,
+        digits_start: usize,
+        literal_span: Span,
+    ) -> TokenKind {
+        let prefix = &self.src[start..digits_start];
+        self.emit(
+            Diagnostic::error(
+                codes::MALFORMED_NUMBER,
+                self.file,
+                literal_span,
+                format!("numeric literal has no digits after `{prefix}`"),
+            )
+            .with_primary_label("expected at least one digit"),
+        );
+        TokenKind::Int(0)
+    }
+
+    fn malformed_digit_token(
+        &mut self,
+        digits_start: usize,
+        bad_offset: usize,
+        literal_span: Span,
+        radix: u32,
+    ) -> TokenKind {
+        let bad_char = self.src[bad_offset..].chars().next().unwrap_or('?');
+        let span = Span::new(bad_offset as u32, (bad_offset + bad_char.len_utf8()) as u32);
+        self.emit(
+            Diagnostic::error(
+                codes::MALFORMED_NUMBER,
+                self.file,
+                span,
+                format!("`{bad_char}` is not a valid digit in base {radix}"),
+            )
+            .with_primary_label("invalid digit")
+            .with_secondary(literal_span, "in this literal")
+            .with_note(match radix {
+                2 => "binary literals accept `0` and `1`".to_string(),
+                8 => "octal literals accept `0` through `7`".to_string(),
+                16 => "hexadecimal literals accept `0` through `9` and `a` through `f`, \
+                       in either case"
+                    .to_string(),
+                _ => "Deed has no literal suffixes, so `100u8` should be written `100`".to_string(),
+            }),
+        );
+        let read: String = self.src[digits_start..bad_offset]
+            .chars()
+            .filter(|&c| c != '_')
+            .collect();
+        TokenKind::Int(i64::from_str_radix(&read, radix).unwrap_or(0))
     }
 
     /// Byte offset of the first character in the digit run that is not a valid

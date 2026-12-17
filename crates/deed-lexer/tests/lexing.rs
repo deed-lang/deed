@@ -137,6 +137,32 @@ fn a_decimal_point_is_reported_once_and_the_whole_part_stands_in() {
 }
 
 #[test]
+fn a_decimal_literal_still_validates_its_whole_part() {
+    let (_, malformed) = lex("123abc.4");
+    assert_eq!(
+        codes_of(&malformed.diagnostics),
+        vec![codes::MALFORMED_NUMBER]
+    );
+    assert_eq!(malformed.tokens[0].kind, TokenKind::Int(123));
+    assert_eq!(malformed.tokens.len(), 2, "the fraction is still absorbed");
+
+    let (_, overflow) = lex("99999999999999999999.5");
+    assert_eq!(
+        codes_of(&overflow.diagnostics),
+        vec![codes::INTEGER_OUT_OF_RANGE]
+    );
+    assert_eq!(overflow.tokens[0].kind, TokenKind::Int(i64::MAX));
+
+    let (_, empty) = lex("0x.5");
+    assert_eq!(codes_of(&empty.diagnostics), vec![codes::MALFORMED_NUMBER]);
+    assert_eq!(empty.tokens[0].kind, TokenKind::Int(0));
+
+    let (_, limit) = lex("9223372036854775808.5");
+    assert_eq!(codes_of(&limit.diagnostics), vec![codes::NO_FLOAT_LITERAL]);
+    assert_eq!(limit.tokens[0].kind, TokenKind::Int(i64::MAX));
+}
+
+#[test]
 fn taking_the_decimal_point_leaves_the_shapes_around_it_alone() {
     // A field name is an identifier, so a dot before a digit was never a field
     // access, and a dot before a dot is not this at all.
