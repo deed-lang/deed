@@ -184,6 +184,28 @@ fn a_notification_is_answered_with_silence() {
     assert_eq!(answers.len(), 1, "only `initialize` had an id to answer");
 }
 
+/// A notification named `initialize` is still a notification, not the
+/// handshake. Answering nothing while marking the server initialized would
+/// let the next request through without a handshake every client could see.
+#[test]
+fn initialize_sent_as_a_notification_does_not_complete_the_handshake() {
+    let answers = session(&[
+        r#"{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    ]);
+
+    assert_eq!(answers.len(), 1, "the notification was silent");
+    assert_eq!(
+        answers[0].at(&["error", "code"]).and_then(Json::as_i64),
+        Some(deed_mcp::INVALID_REQUEST)
+    );
+    let message = answers[0]
+        .at(&["error", "message"])
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    assert!(message.contains("initialized"), "{message}");
+}
+
 #[test]
 fn a_notification_cannot_perform_the_handshake() {
     let answers = session(&[
