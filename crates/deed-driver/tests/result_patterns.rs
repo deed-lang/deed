@@ -290,6 +290,45 @@ fn renaming_the_binding_fixes_it() {
     ));
 }
 
+/// `unchanged` names the handler state to compare across a call, so its
+/// argument has to be an effect. Records and locals passed check and then
+/// stopped in the interpreter with "cannot run this effect reference".
+#[test]
+fn unchanged_requires_an_effect() {
+    for source in [
+        "module a\n\n\
+         record R { n: Int }\n\n\
+         fn f() -> Int\n\
+         \x20 ensures ok => unchanged(R),\n\
+         { 1 }\n",
+        "module a\n\n\
+         effect E { fn op() -> () }\n\n\
+         fn f(x: Int) -> Int\n\
+         \x20 ensures ok => unchanged(x),\n\
+         { 1 }\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::UNCHANGED_NEEDS_EFFECT),
+            "should refuse non-effect in unchanged:\n{text}"
+        );
+        assert!(text.contains("not an effect"), "{text}");
+    }
+
+    check_ok(
+        "module a\n\n\
+         effect E { fn op() -> () }\n\n\
+         fn f() -> Int\n\
+         \x20 uses E.op,\n\
+         \x20 ensures ok => unchanged(E),\n\
+         {\n\
+         \x20   E.op()\n\
+         \x20   1\n\
+         }\n",
+    );
+}
+
 /// `return` in a closure targets the closure, not the function around it. A
 /// closure annotated `Fn() -> String` whose body returns `5` used to pass
 /// because the `5` was checked against the enclosing function's `Int`.
