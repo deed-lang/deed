@@ -235,6 +235,16 @@ pub const OPERATOR_SHAPE: &str = "DEED4031";
 /// `design/decisions/2026-08-05-a-hash-is-the-equality-walk.md`.
 pub const NOT_HASHABLE: &str = "DEED4032";
 
+/// A `return` written where there is no function to return from.
+///
+/// A test block and a handler's `finally` block are bodies without a return
+/// type. `Stmt::Return` read the return stack, found nothing, and used
+/// `Unknown`, so the statement passed `deed check`. In a test the interpreter
+/// then treated the early exit as a passing test and skipped every assertion
+/// after it; in a `finally` block it returned from whichever `with` block
+/// happened to be running.
+pub const RETURN_OUTSIDE_FUNCTION: &str = "DEED4039";
+
 /// `unchanged(...)` naming something that is not an effect.
 ///
 /// The clause compares handler state across a call, and only an effect has

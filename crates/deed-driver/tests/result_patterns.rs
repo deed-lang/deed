@@ -290,6 +290,80 @@ fn renaming_the_binding_fixes_it() {
     ));
 }
 
+/// `return` and `?` need a function to return from. A test block used to
+/// accept both; `return` or a failing `?` then ended the test early and
+/// skipped the assertions after it, while the runner reported the test as
+/// passing.
+#[test]
+fn return_and_try_are_refused_outside_a_function() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         test \"skips\" {\n\
+         \x20   return 5\n\
+         \x20   assert false\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::RETURN_OUTSIDE_FUNCTION),
+        "{text}"
+    );
+    assert!(text.contains("inside a test block"), "{text}");
+
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn helper() -> Result<Int, String> { err(\"no\") }\n\n\
+         test \"t\" {\n\
+         \x20   let x = helper()?\n\
+         \x20   assert x == 1\n\
+         }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+        "{text}"
+    );
+    assert!(text.contains("this is a test block"), "{text}");
+
+    for source in [
+        "module a\n\n\
+         effect E { fn get() -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   state n: Int\n\
+         \x20   fn get() -> Int { n }\n\
+         \x20   finally { return }\n\
+         }\n\
+         fn f() -> Int { with H { n: 1 } { E.get() } }\n",
+        "module a\n\n\
+         effect E { fn get() -> Int }\n\n\
+         handler H implements E {\n\
+         \x20   fn get() -> Int { 1 }\n\
+         \x20   finally {\n\
+         \x20       let x = ok(1)?\n\
+         \x20       ()\n\
+         \x20   }\n\
+         }\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics)
+                .iter()
+                .any(|code| *code == deed_typeck::codes::RETURN_OUTSIDE_FUNCTION
+                    || *code == deed_typeck::codes::TRY_NEEDS_RESULT_RETURN),
+            "should refuse return/try in finally:\n{text}"
+        );
+    }
+
+    check_ok(
+        "module a\n\n\
+         fn early(n: Int) -> Int {\n\
+         \x20   if n > 0 { return 1 }\n\
+         \x20   0\n\
+         }\n",
+    );
+}
+
 /// A match is only exhaustive if every value has an arm. Primitive matches
 /// (`Int`, `Str`, `Bool`) skipped the exhaustiveness check entirely, so an
 /// incomplete match passed `deed check` and failed at runtime with "no arm of

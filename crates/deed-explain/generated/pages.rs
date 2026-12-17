@@ -747,6 +747,13 @@ pub static PAGES: &[Page] = &[
         example_source: Some("crates/deed-driver/tests/hashing.rs"),
     },
     Page {
+        code: "DEED4039",
+        name: "RETURN_OUTSIDE_FUNCTION",
+        text: "A `return` written where there is no function to return from.\n\nA test block and a handler's `finally` block are bodies without a return\ntype. `Stmt::Return` read the return stack, found nothing, and used\n`Unknown`, so the statement passed `deed check`. In a test the interpreter\nthen treated the early exit as a passing test and skipped every assertion\nafter it; in a `finally` block it returned from whichever `with` block\nhappened to be running.",
+        example: Some("module a\n\ntest \"skips\" {\n    return 5\n    assert false\n}\n"),
+        example_source: Some("crates/deed-driver/tests/result_patterns.rs"),
+    },
+    Page {
         code: "DEED4038",
         name: "UNCHANGED_NEEDS_EFFECT",
         text: "`unchanged(...)` naming something that is not an effect.\n\nThe clause compares handler state across a call, and only an effect has\nstate. Naming a record or a local passed `deed check` and reached the\ninterpreter as \"the interpreter cannot run this effect reference\", whose\nown note says a checked file should never get there.",

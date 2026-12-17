@@ -79,6 +79,7 @@ pub fn check(file: FileId, module: &Module, resolutions: &Resolutions, world: &W
         facts: Facts::new(),
         refuting: false,
         in_closure: 0,
+        outside_function: None,
         in_contract: false,
         walking: Vec::new(),
         operators: HashMap::new(),
@@ -328,6 +329,13 @@ struct Checker<'a> {
     /// expression, so the count is only ever unwound by the closure that
     /// raised it.
     in_closure: usize,
+    /// What kind of non-function body is being checked, for `return` and `?`.
+    ///
+    /// A test block and a handler's `finally` block have no return type.
+    /// Both used to pass `return` and `?` silently because the return stack
+    /// was empty; the value of this explains what the statement or operator
+    /// was written inside.
+    outside_function: Option<&'static str>,
     /// Whether the expression being checked is a `where` or `ensures` clause.
     in_contract: bool,
     /// The binder of each `for` whose body is being checked, innermost last.
@@ -2518,13 +2526,17 @@ impl<'a> Checker<'a> {
                     // state. Its value is discarded, so it is checked like a
                     // test body: any type is fine.
                     if let Some(finally) = &handler.finally {
+                        self.outside_function = Some("a `finally` block");
                         self.check_block(finally);
+                        self.outside_function = None;
                     }
                     self.check_handler_is_whole(handler);
                     self.enclosing_rows = Vec::new();
                 }
                 Item::Test(test) => {
+                    self.outside_function = Some("a test block");
                     self.check_block(&test.body);
+                    self.outside_function = None;
                 }
                 _ => {}
             }
@@ -3214,6 +3226,20 @@ impl<'a> Checker<'a> {
                     Some(value) => self.infer(value),
                     None => Ty::Unit,
                 };
+                if self.returns.is_empty() {
+                    if let Some(what) = self.outside_function {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::RETURN_OUTSIDE_FUNCTION,
+                                self.file,
+                                *span,
+                                format!("`return` has nothing to return from inside {what}"),
+                            )
+                            .with_primary_label("outside a function"),
+                        );
+                    }
+                    return;
+                }
                 let value_span = value.as_ref().map(Expr::span).unwrap_or(*span);
                 match self.returns.last().cloned() {
                     Some(ReturnSite::Function { ty, span: ret_span }) => {
@@ -3691,6 +3717,19 @@ impl<'a> Checker<'a> {
                         // it with the finished closure type below.
                         if let Some(ReturnSite::Closure { tried, .. }) = self.returns.last_mut() {
                             tried.push((*err_ty, *span));
+                        }
+                    }
+                    None => {
+                        if let Some(what) = self.outside_function {
+                            self.emit(
+                                Diagnostic::error(
+                                    codes::TRY_NEEDS_RESULT_RETURN,
+                                    self.file,
+                                    *span,
+                                    format!("`?` can only be used in a function returning a `Result`, and this is {what}"),
+                                )
+                                .with_primary_label("nowhere to propagate the error to"),
+                            );
                         }
                     }
                     _ => {}
