@@ -752,7 +752,8 @@ impl<'a> Checker<'a> {
                         if let Some(subject) = subject {
                             self.def_types.insert(subject, base);
                         }
-                        self.infer(predicate);
+                        let ty = self.infer(predicate);
+                        self.assign(&ty, &Ty::Bool, Some(predicate), predicate.span(), None);
                     } else {
                         self.declare_type_params(def, &alias.generics);
                         // Force the expansion now so a cycle is reported once,
