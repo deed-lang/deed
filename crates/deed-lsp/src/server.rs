@@ -135,6 +135,13 @@ impl Server {
 
         match method {
             "initialize" => {
+                if self.initialized {
+                    return error(
+                        id,
+                        INVALID_REQUEST,
+                        "the server has already been initialized",
+                    );
+                }
                 self.initialized = true;
                 self.workspace = Workspace::from_initialize(message);
                 result(id, initialize_result())
@@ -691,7 +698,12 @@ impl Server {
         let Some((_, def)) = narrowest_name(&checked, offset) else {
             return Json::Array(Vec::new());
         };
-        let effect_name = checked.resolutions.def(def).name.clone();
+        // An effect is identified by the module that declared it and its name,
+        // not by its spelling at the use site: two modules can each declare
+        // `Tick`, and handlers for one are not implementations of the other.
+        let Some(target) = effect_identity(&checked, def) else {
+            return Json::Array(Vec::new());
+        };
 
         let (sources, entries) = self.check_workspace();
         let mut locations = Vec::new();
@@ -703,7 +715,12 @@ impl Server {
                 let Item::Handler(handler) = item else {
                     continue;
                 };
-                if handler.effect.name != effect_name {
+                let Some(handler_effect) =
+                    entry.checked.resolutions.resolution(handler.effect.span)
+                else {
+                    continue;
+                };
+                if effect_identity(&entry.checked, handler_effect).as_ref() != Some(&target) {
                     continue;
                 }
                 let text = sources.file(entry.checked.file).text();
@@ -1294,17 +1311,16 @@ impl Server {
             .unwrap_or_else(|| "fn".to_string());
 
         // Built a piece at a time because the protocol points at a parameter
-        // by offset into the label, and counting those afterwards would mean
-        // parsing back what was just written.
+        // by offset into the label, and the offsets count UTF-16 code units.
         let mut label = format!("{name}(");
         let mut ranges = Vec::new();
         for (index, param) in params.iter().enumerate() {
             if index > 0 {
                 label.push_str(", ");
             }
-            let start = label.chars().count();
+            let start = label.encode_utf16().count();
             label.push_str(&checked.types.bare(param));
-            ranges.push((start, label.chars().count()));
+            ranges.push((start, label.encode_utf16().count()));
         }
         label.push(')');
         if let FnRow::Declared(entries) = row
@@ -2175,6 +2191,33 @@ fn kind_of(kind: DefKind) -> i64 {
     }
 }
 
+/// What remains after a nested block comment starting at `/*`.
+///
+/// The slice walks forward one matched pattern at a time rather than an index
+/// by arithmetic, so every arm that consumes text makes progress.
+fn skip_block_comment(mut rest: &[u8]) -> &[u8] {
+    let mut depth = 1usize;
+    match rest {
+        [_, _, tail @ ..] => rest = tail,
+        _ => return rest,
+    }
+    while depth > 0 {
+        match rest {
+            [b'/', b'*', tail @ ..] => {
+                depth += 1;
+                rest = tail;
+            }
+            [b'*', b'/', tail @ ..] => {
+                depth -= 1;
+                rest = tail;
+            }
+            [_, tail @ ..] => rest = tail,
+            [] => break,
+        }
+    }
+    rest
+}
+
 /// The name being called and the argument index, for the innermost call the
 /// cursor is inside.
 ///
@@ -2205,6 +2248,15 @@ fn call_site(before: &str) -> Option<(u32, usize)> {
                 while at < bytes.len() && bytes[at] != b'\n' {
                     at += 1;
                 }
+                continue;
+            }
+            // Block comments nest, and a bracket, quote or comma inside one
+            // is comment text rather than syntax. Skipping them keeps a
+            // comment in an argument list from closing the call or starting
+            // a phantom string that swallowed the rest of the call.
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let after = skip_block_comment(&bytes[at..]);
+                at = bytes.len().saturating_sub(after.len());
                 continue;
             }
             opener @ (b'(' | b'[' | b'{') => open.push((opener, at, 0)),
@@ -2261,8 +2313,18 @@ fn receiver_of(before: &str) -> Option<u32> {
 /// Read off the text rather than the tree, because a `use a/b.{ }` with
 /// nothing in it yet is exactly the shape that does not parse.
 fn importing_from(before: &str) -> Option<String> {
-    let line = before.rsplit('\n').next()?;
-    let rest = line.trim_start().strip_prefix("use ")?;
+    // A `use` list can span several lines while it is being typed. Find the
+    // latest line that opens one rather than assuming the cursor shares its
+    // line, and consider the whole text from there to the cursor.
+    let mut start = None;
+    let mut offset = 0;
+    for line in before.split_inclusive('\n') {
+        if line.trim_start().starts_with("use ") {
+            start = Some(offset);
+        }
+        offset += line.len();
+    }
+    let rest = before[start?..].trim_start().strip_prefix("use ")?;
     let (path, names) = rest.split_once(".{")?;
     // A closed brace means the cursor is past the list, so this is not it.
     if names.contains('}') {
@@ -2270,6 +2332,34 @@ fn importing_from(before: &str) -> Option<String> {
     }
     let path = path.trim();
     (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The declaring module and name of an effect definition, local or imported.
+fn effect_identity(checked: &Checked, def: DefId) -> Option<(String, String)> {
+    let data = checked.resolutions.def(def);
+    match data.kind {
+        DefKind::Effect => Some((
+            checked
+                .module
+                .name
+                .as_ref()
+                .map(|path| path.to_string_path())
+                .unwrap_or_default(),
+            data.name.clone(),
+        )),
+        DefKind::Import
+            if checked
+                .resolutions
+                .import(def)
+                .is_some_and(|export| export.kind == ExportKind::Effect) =>
+        {
+            Some((
+                checked.resolutions.import_module(def)?.to_string(),
+                data.name.clone(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The span of the declaration the cursor is inside.
@@ -2754,6 +2844,9 @@ fn collect_expr_spans(offset: u32, expr: &Expr, spans: &mut Vec<Span>) -> bool {
         Expr::Unary { operand, .. } => {
             collect_expr_spans(offset, operand, spans);
         }
+        Expr::Try { operand, .. } => {
+            collect_expr_spans(offset, operand, spans);
+        }
         Expr::Binary { lhs, rhs, .. } => {
             if !collect_expr_spans(offset, lhs, spans) {
                 collect_expr_spans(offset, rhs, spans);
@@ -3122,6 +3215,30 @@ mod tests {
         }
         assert!(receiver_of(".").is_none());
         assert!(receiver_of("foo").is_none());
+    }
+
+    #[test]
+    fn effect_identity_rejects_imported_non_effects() {
+        let mut sources = SourceMap::new();
+        let dep = sources.add(
+            "dep.deed".to_string(),
+            "module dep\n\nfn f() -> Int { 1 }\n".to_string(),
+        );
+        let app = sources.add(
+            "main.deed".to_string(),
+            "module app\n\nuse dep.{f}\n\nfn g() -> Int { f() }\n".to_string(),
+        );
+        let checks = deed_driver::check_all(&sources, &[app, dep]);
+        let checked = checks
+            .iter()
+            .find(|checked| checked.file == app)
+            .expect("the app was checked");
+        let (def, _) = checked
+            .resolutions
+            .defs()
+            .find(|(_, data)| data.kind == DefKind::Import && data.name == "f")
+            .expect("the imported function");
+        assert!(effect_identity(checked, def).is_none());
     }
 
     const URI: &str = "file:///work/two.deed";

@@ -4,14 +4,14 @@ mod args;
 mod lock;
 mod scaffold;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use deed_ast::Item;
-use deed_diagnostics::{Diagnostic, FileId, SourceMap, render_human};
+use deed_diagnostics::{Diagnostic, FileId, SourceMap, render_human, render_json};
 use deed_driver::review::{PolicyVerdict, ReviewPolicy, ReviewReceipt};
 use deed_driver::{Checked, ObligationReport};
 use deed_interp::{PropertyAttempt, PropertyConfig, PropertyInterpreter, RuntimeProfile};
@@ -95,7 +95,10 @@ fn run_review(args: ReviewArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let receipt = ReviewReceipt::between(&before.checks, &after.checks);
+    let receipt = ReviewReceipt::between(
+        &before.checks[..before.subjects],
+        &after.checks[..after.subjects],
+    );
     let policy = ReviewPolicy {
         deny_new_authority: args.deny_new_authority,
         deny_weaker_promises: args.deny_weaker_promises,
@@ -376,9 +379,16 @@ fn collect_module_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         return Err("no `.deed` files found".to_string());
     }
 
-    // Deterministic order, so output can be diffed between runs.
+    // Deterministic order, so output can be diffed between runs. Deduplicate
+    // by the file each path resolves to, not by its spelling: `a.deed` and
+    // `./a.deed` are one file, and handing both to the checker reports a
+    // module declared twice by a file declared once.
     files.sort();
-    files.dedup();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    files.retain(|path| {
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        seen.insert(key)
+    });
     Ok(files)
 }
 
@@ -408,6 +418,7 @@ fn resolve_module_set(mut files: Vec<PathBuf>) -> Result<ResolvedModuleSet, Stri
 struct CheckedModuleSet {
     sources: SourceMap,
     checks: Vec<Checked>,
+    subjects: usize,
     manifest_diagnostics: Vec<Vec<Diagnostic>>,
 }
 
@@ -451,6 +462,7 @@ fn check_module_set(resolved: &mut ResolvedModuleSet) -> Result<CheckedModuleSet
     Ok(CheckedModuleSet {
         sources,
         checks,
+        subjects: resolved.subject,
         manifest_diagnostics,
     })
 }
@@ -500,6 +512,11 @@ fn run_check(args: CheckArgs) -> ExitCode {
                     eprintln!("error: {e}");
                     return ExitCode::FAILURE;
                 }
+                let current = build_lock_entries(&resolved.files, &resolved.shipped);
+                if let Err(e) = lock::verify_inputs(&entries, &current) {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }
@@ -508,6 +525,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
         sources,
         checks,
         manifest_diagnostics,
+        ..
     } = match check_module_set(&mut resolved) {
         Ok(checked) => checked,
         Err(error) => {
@@ -532,7 +550,14 @@ fn run_check(args: CheckArgs) -> ExitCode {
         .any(Diagnostic::is_error);
     for diagnostics in &manifest_diagnostics {
         for diagnostic in diagnostics {
-            if let Err(error) = writeln!(out, "{}", render_human(&sources, diagnostic)) {
+            let line = match args.format {
+                Format::Human => render_human(&sources, diagnostic),
+                Format::Json => format!(
+                    "{{\"kind\":\"diagnostic\",\"diagnostic\":{}}}",
+                    render_json(&sources, diagnostic)
+                ),
+            };
+            if let Err(error) = writeln!(out, "{line}") {
                 eprintln!("error: {error}");
                 return ExitCode::from(EXIT_USAGE);
             }
@@ -541,7 +566,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
 
     let result = match args.format {
         Format::Human => report_human(&mut out, &sources, &checks, args.obligations, args.timings),
-        Format::Json => report_json(&mut out, &sources, &checks, args.obligations),
+        Format::Json => report_json(&mut out, &sources, &checks, args.obligations, args.timings),
     };
 
     if let Err(error) = result {
@@ -774,10 +799,23 @@ fn build_component(
             continue;
         }
 
+        // The module's own declared functions are the public interface. The
+        // MIR also holds functions that were synthesized while lowering
+        // (closures, handler operations, monomorphized copies), and those are
+        // implementation details with names that are not valid WIT and are
+        // not callable from a component at all.
+        let exports = match component_exports(checked, &lowered) {
+            Ok(exports) => exports,
+            Err(why) => {
+                writeln!(out, "{}: {why}", path.display())?;
+                continue;
+            }
+        };
+
         // Step 3: Check every function signature for types that have no
         // world-level counterpart in WIT.
         let mut refused = false;
-        for function in &lowered.functions {
+        for function in &exports {
             for (i, param_ty) in function.params.iter().enumerate() {
                 if let Some(why) = wit_incompatible(param_ty, &lowered) {
                     writeln!(
@@ -815,7 +853,7 @@ fn build_component(
 
         // Step 5: Generate the WIT world.
         let module_name = component_name(&checked.module);
-        let wit = generate_wit(&module_name, &lowered);
+        let wit = generate_wit(&module_name, &lowered, &exports);
 
         // Step 6: Write both files.
         let wasm_target = path.with_extension("wasm");
@@ -830,7 +868,7 @@ fn build_component(
         // module above is written either way and is what `deed build` writes;
         // the one inside the component is that module with the adapters
         // appended, so every function it had is there under the name it had.
-        match lift_all(&lowered) {
+        match lift_all(&lowered, &exports) {
             Ok(crossings) => {
                 let mut inside = module.clone();
                 let named: Vec<deed_codegen::adapter::Crossing<'_>> = crossings
@@ -903,9 +941,46 @@ type Crossings = Vec<(
     Option<deed_codegen::adapter::Cross>,
 )>;
 
-fn lift_all(program: &deed_mir::Program) -> Result<Crossings, String> {
+/// The declared functions a component exports, in declaration order.
+///
+/// A generic declaration has no one signature to export and WIT has no
+/// type parameters on a function export, so it is refused by name rather than
+/// leaving its monomorphized copies to appear as nonsense exports.
+fn component_exports<'a>(
+    checked: &Checked,
+    program: &'a deed_mir::Program,
+) -> Result<Vec<&'a deed_mir::Function>, String> {
+    let mut exports = Vec::new();
+    for item in &checked.module.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        let name = function.sig.name.name.as_str();
+        if name == "main" {
+            continue;
+        }
+        if !function.sig.generics.is_empty() {
+            return Err(format!(
+                "`{name}` is generic, and a component export cannot be generic: a WIT \
+                 function has no type parameters"
+            ));
+        }
+        let lowered = program
+            .functions
+            .iter()
+            .find(|candidate| candidate.name == name)
+            .ok_or_else(|| format!("`{name}` was not lowered for the component"))?;
+        exports.push(lowered);
+    }
+    Ok(exports)
+}
+
+fn lift_all(
+    program: &deed_mir::Program,
+    functions: &[&deed_mir::Function],
+) -> Result<Crossings, String> {
     let mut lifted = Vec::new();
-    for function in &program.functions {
+    for function in functions {
         let mut params = Vec::new();
         for (at, param) in function.params.iter().enumerate() {
             params.push(crossing(param).ok_or_else(|| {
@@ -985,20 +1060,62 @@ fn to_wit_type(ty: &deed_mir::Ty, program: &deed_mir::Program) -> String {
     }
 }
 
-/// Converts snake_case to kebab-case, as WIT identifiers require.
+/// The same spelling, using the one assigned to each instantiated layout.
+///
+/// A generic record's layout is named `Pair<Int, Str>` in MIR so two
+/// instantiations are different shapes, which is not a WIT identifier. The
+/// assigned table keeps sanitized names distinct as well as valid.
+fn to_wit_type_named(
+    ty: &deed_mir::Ty,
+    program: &deed_mir::Program,
+    names: &HashMap<deed_mir::LayoutId, String>,
+) -> String {
+    match ty {
+        deed_mir::Ty::List(elem) => format!("list<{}>", to_wit_type_named(elem, program, names)),
+        deed_mir::Ty::Aggregate(id) => names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| to_kebab(&program.layout(*id).name)),
+        _ => to_wit_type(ty, program),
+    }
+}
+
+/// Converts a Deed name into a WIT kebab-case identifier.
+///
+/// Underscores and any other non-alphanumeric characters become single
+/// hyphens, leading/trailing hyphens are dropped, ASCII letters are lowered,
+/// and a leading digit gets a `t` so the result is always one valid WIT word.
 fn to_kebab(s: &str) -> String {
-    s.replace('_', "-").to_lowercase()
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !out.is_empty() {
+                out.push('-');
+            }
+            separator = false;
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    if out.is_empty() {
+        out.push_str("item");
+    }
+    if out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        out.insert(0, 't');
+    }
+    out
 }
 
 /// The module declaration name, or a fallback derived from the first segment.
 ///
 /// WIT package names use `namespace:name`, so `deed` is the namespace and the
 /// module path becomes the name. Slashes separate segments in a module path
-/// (`my/module`) and are replaced with hyphens in the WIT name (`deed:my-module`),
-/// since WIT uses hyphens as the segment separator within a package name.
+/// (`my/module`) and become hyphens in the WIT name (`deed:my-module`).
 fn component_name(module: &deed_ast::Module) -> String {
     match &module.name {
-        Some(path) => path.to_string_path().replace(['/', '_'], "-"),
+        Some(path) => to_kebab(&path.to_string_path()),
         None => "unnamed".to_string(),
     }
 }
@@ -1008,7 +1125,11 @@ fn component_name(module: &deed_ast::Module) -> String {
 /// Every function the module declares (excluding `main`, which was already
 /// refused) becomes an export in the `component` world. Record and choice
 /// types that appear in signatures are declared before the world.
-fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
+fn generate_wit(
+    module_name: &str,
+    program: &deed_mir::Program,
+    functions: &[&deed_mir::Function],
+) -> String {
     let mut out = String::new();
 
     // Package declaration.
@@ -1018,25 +1139,46 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
     // Collect layouts that appear in any function signature, in the order
     // they are first encountered, so the output is deterministic.
     let mut needed: Vec<deed_mir::LayoutId> = Vec::new();
-    for function in &program.functions {
+    for function in functions {
         for ty in function.params.iter().chain(std::iter::once(&function.ret)) {
             collect_layouts(ty, program, &mut needed);
         }
     }
 
+    // A layout's MIR name can carry type arguments (`Pair<Int, Str>`) which
+    // are not WIT identifiers. Assign each needed layout one valid, unique
+    // WIT name before printing any of them.
+    let mut layout_names: HashMap<deed_mir::LayoutId, String> = HashMap::new();
+    let mut used_names: HashSet<String> = HashSet::new();
+    for id in &needed {
+        let base = to_kebab(&program.layout(*id).name);
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .find(|candidate| used_names.insert(candidate.clone()))
+            .expect("some suffix is unused");
+        layout_names.insert(*id, name);
+    }
+
     // Emit type definitions before the world block that uses them.
     for id in &needed {
         let layout = program.layout(*id);
-        let is_record = layout.variants.len() == 1 && layout.variants[0].name == layout.name;
+        let name = layout_names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| to_kebab(&layout.name));
+        // `choice` is the declaration's own answer. A generic record has a
+        // layout name with type arguments while its single variant keeps the
+        // bare record name, so comparing the two would turn it into a variant.
+        let is_record = !layout.choice;
         if is_record {
             let variant = &layout.variants[0];
-            let _ = writeln!(out, "record {} {{", to_kebab(&layout.name));
+            let _ = writeln!(out, "record {name} {{");
             for field in &variant.fields {
                 let _ = writeln!(
                     out,
                     "    {}: {},",
                     to_kebab(&field.name),
-                    to_wit_type(&field.ty, program)
+                    to_wit_type_named(&field.ty, program, &layout_names)
                 );
             }
             let _ = writeln!(out, "}}");
@@ -1045,20 +1187,20 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
             // fields, then the variant itself.
             for variant in &layout.variants {
                 if variant.fields.len() > 1 {
-                    let aux = format!("{}-{}", to_kebab(&layout.name), to_kebab(&variant.name));
+                    let aux = format!("{name}-{}", to_kebab(&variant.name));
                     let _ = writeln!(out, "record {aux} {{");
                     for field in &variant.fields {
                         let _ = writeln!(
                             out,
                             "    {}: {},",
                             to_kebab(&field.name),
-                            to_wit_type(&field.ty, program)
+                            to_wit_type_named(&field.ty, program, &layout_names)
                         );
                     }
                     let _ = writeln!(out, "}}");
                 }
             }
-            let _ = writeln!(out, "variant {} {{", to_kebab(&layout.name));
+            let _ = writeln!(out, "variant {name} {{");
             for variant in &layout.variants {
                 match variant.fields.len() {
                     0 => {
@@ -1069,11 +1211,11 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
                             out,
                             "    {}({}),",
                             to_kebab(&variant.name),
-                            to_wit_type(&variant.fields[0].ty, program)
+                            to_wit_type_named(&variant.fields[0].ty, program, &layout_names)
                         );
                     }
                     _ => {
-                        let aux = format!("{}-{}", to_kebab(&layout.name), to_kebab(&variant.name));
+                        let aux = format!("{name}-{}", to_kebab(&variant.name));
                         let _ = writeln!(out, "    {}({aux}),", to_kebab(&variant.name));
                     }
                 }
@@ -1091,7 +1233,7 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
     for (namespace, operation, _, _) in deed_codegen::escaping_operations(program) {
         let _ = writeln!(out, "    import {namespace}.{operation};");
     }
-    for function in &program.functions {
+    for function in functions {
         // Synthetic parameter names: WIT requires names, but the MIR does not
         // preserve them. `p0`, `p1`, ... are unambiguous and stable.
         let params: Vec<String> = function
@@ -1099,7 +1241,7 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
             .iter()
             .enumerate()
             .filter(|(_, ty)| !matches!(ty, deed_mir::Ty::Unit))
-            .map(|(i, ty)| format!("p{i}: {}", to_wit_type(ty, program)))
+            .map(|(i, ty)| format!("p{i}: {}", to_wit_type_named(ty, program, &layout_names)))
             .collect();
         let params_str = params.join(", ");
 
@@ -1112,7 +1254,7 @@ fn generate_wit(module_name: &str, program: &deed_mir::Program) -> String {
                 );
             }
             ret => {
-                let ret_str = to_wit_type(ret, program);
+                let ret_str = to_wit_type_named(ret, program, &layout_names);
                 let _ = writeln!(
                     out,
                     "    export {}: func({params_str}) -> {ret_str};",
@@ -1164,27 +1306,49 @@ fn collect_layouts(
 /// offers is not asking whether it compiles, and the diagnostics go to stderr
 /// so that the page on stdout can be redirected into a file on its own.
 fn run_doc(files: &[PathBuf]) -> ExitCode {
-    let mut sources = SourceMap::new();
-    let mut ids = Vec::new();
+    // Resolve imports the same way `deed check` does. Checking only the named
+    // files reported DEED3007 for a sibling module `deed check` finds, and
+    // left a module's examples of imported names unresolved.
+    let mut resolved = match resolve_module_set(files.to_vec()) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let subject = resolved.subject;
+    let CheckedModuleSet {
+        sources,
+        checks,
+        manifest_diagnostics,
+        ..
+    } = match check_module_set(&mut resolved) {
+        Ok(checked) => checked,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
 
-    for path in files {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) => {
-                eprintln!("error: {}: {error}", path.display());
-                return ExitCode::from(EXIT_USAGE);
+    for diagnostics in &manifest_diagnostics {
+        for diagnostic in diagnostics {
+            if diagnostic.is_error() {
+                eprintln!("{}", render_human(&sources, diagnostic));
             }
-        };
-        ids.push(sources.add(display_path(path), text));
+        }
     }
 
-    let checks = deed_driver::check_all(&sources, &ids);
     let mut first = true;
-    for checked in &checks {
+    for (at, checked) in checks.iter().enumerate() {
         for diagnostic in &checked.diagnostics {
             if diagnostic.is_error() {
                 eprintln!("{}", render_human(&sources, diagnostic));
             }
+        }
+        // Imported modules are context, not pages the caller asked for; the
+        // named files are the first `subject` checks.
+        if at >= subject {
+            continue;
         }
 
         let name = sources.file(checked.file).name().to_string();
@@ -1272,6 +1436,10 @@ fn compiled_diagnostic(file: FileId, trap: &deed_codegen::Trap) -> Option<Diagno
         deed_mir::codes::PRECONDITION_FAILED => {
             (deed_mir::codes::PRECONDITION_FAILED, "precondition not met")
         }
+        deed_mir::codes::POSTCONDITION_FAILED => (
+            deed_mir::codes::POSTCONDITION_FAILED,
+            "postcondition not met",
+        ),
         deed_mir::codes::NOT_RUNNABLE => (deed_mir::codes::NOT_RUNNABLE, "not runnable"),
         _ => return None,
     };
@@ -1616,6 +1784,10 @@ fn run_compiled_main(
         if !has_main {
             continue;
         }
+        if let Some(problem) = main_signature_problem(checked) {
+            eprintln!("error: {problem}");
+            return Ok(None);
+        }
 
         let lowered = match deed_mir::lower_alongside(
             &checked.module,
@@ -1645,6 +1817,7 @@ fn run_compiled_main(
             module,
             args,
             reads_input(checked),
+            lowered,
         ));
     }
 
@@ -1655,13 +1828,13 @@ fn run_compiled_main(
     if runs.len() > 1 {
         let names: Vec<&str> = runs
             .iter()
-            .map(|(_, name, _, _, _)| name.as_str())
+            .map(|(_, name, _, _, _, _)| name.as_str())
             .collect();
         eprintln!("error: more than one `main`, in {}", names.join(" and "));
         return Ok(None);
     }
 
-    let (file, _, module, args, reads) = runs.remove(0);
+    let (file, _, module, args, reads, lowered) = runs.remove(0);
 
     // What this run grants, and the whole of what the program can do: a
     // compiled module reaches its host and nothing else. These are the same
@@ -1704,8 +1877,15 @@ fn run_compiled_main(
     };
     // No instruction budget: the runner's default is the size of a test, and
     // running somebody's program is not one.
-    match linked.call_within("main", &args, u64::MAX) {
-        Ok(_) => Ok(Some(true)),
+    match linked.call_within_with_memory("main", &args, u64::MAX) {
+        Ok((answer, memory)) => {
+            if let Some(message) = compiled_main_error(&lowered, answer.as_ref(), &memory) {
+                writeln!(out, "error: {message}")?;
+                Ok(Some(false))
+            } else {
+                Ok(Some(true))
+            }
+        }
         Err(trap) => {
             if let Some(diagnostic) = compiled_diagnostic(file, &trap) {
                 writeln!(out, "{}", render_human(sources, &diagnostic))?;
@@ -1921,15 +2101,66 @@ fn granted_environment(names: &[String]) -> Vec<(String, String)> {
 fn read_standard_input() -> io::Result<Vec<String>> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
-    // A trailing newline ends the last line rather than starting an empty one.
-    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(lines_of_input(&text))
+}
+
+/// Splits complete input into lines without terminators.
+///
+/// Empty input has no lines, while one newline is a single empty line. The
+/// two used to be conflated after stripping the trailing newline, making
+/// `Io.line` report no input for a blank line typed on its own.
+fn lines_of_input(text: &str) -> Vec<String> {
     if text.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    Ok(text
-        .split('\n')
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return vec![String::new()];
+    }
+    body.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
-        .collect())
+        .collect()
+}
+
+/// Why `main` cannot be called as the entry point, if its signature is wrong.
+///
+/// The runner hands every parameter the one `System` capability, so a
+/// parameter declared `Int` received a capability. The interpreter then
+/// stopped inside a checked program with a "check has a hole" message, and
+/// the compiled backend passed the capability's handle as an integer into
+/// arithmetic. `main` may therefore take no parameters or one `System`;
+/// other parameter lists are refused before either engine runs.
+fn main_signature_problem(checked: &Checked) -> Option<String> {
+    let function = checked.module.items.iter().find_map(|item| match item {
+        Item::Function(function) if function.sig.name.name == "main" => Some(function),
+        _ => None,
+    })?;
+    let params = &function.sig.params;
+    if params.is_empty() {
+        return None;
+    }
+    if params.len() != 1 {
+        return Some(format!(
+            "`main` takes no parameters or one `System`, and this one takes {}",
+            params.len()
+        ));
+    }
+    let param = &params[0];
+    let is_system = match &param.ty {
+        Some(deed_ast::Type::Named { name, args, .. }) if args.is_empty() => checked
+            .resolutions
+            .resolution(name.span)
+            .is_some_and(|def| {
+                let data = checked.resolutions.def(def);
+                data.kind.describe() == "builtin" && data.name == "System"
+            }),
+        _ => false,
+    };
+    if is_system {
+        None
+    } else {
+        Some("`main`'s only parameter must be `System`, and this one is not".to_string())
+    }
 }
 
 /// Calls `main`, handing it the one `System` there is.
@@ -1962,6 +2193,10 @@ fn run_main(
     // Only the files that were named. A library pulled in because an import
     // needed it is not an answer to "which program did you mean".
     for checked in &checks[..subject.min(checks.len())] {
+        if let Some(problem) = main_signature_problem(checked) {
+            eprintln!("error: {problem}");
+            return Ok(None);
+        }
         let input = if reads_input(checked) {
             read_standard_input()?
         } else {
@@ -1997,12 +2232,57 @@ fn run_main(
     if runtime_profile && let Some(profile) = &run.profile {
         report_runtime_profile(out, profile)?;
     }
-    match run.result {
-        Ok(_) => Ok(Some(true)),
-        Err(failure) => {
-            writeln!(out, "{}", render_human(sources, &failure))?;
+    match &run.result {
+        Ok(deed_interp::Value::Result { ok: false, value }) => {
+            writeln!(out, "error: {}", display_main_error(value))?;
             Ok(Some(false))
         }
+        Ok(_) => Ok(Some(true)),
+        Err(failure) => {
+            writeln!(out, "{}", render_human(sources, failure))?;
+            Ok(Some(false))
+        }
+    }
+}
+
+/// How a `main`'s error payload is shown to a person.
+fn display_main_error(value: &deed_interp::Value) -> String {
+    match value {
+        deed_interp::Value::Str(text) => text.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Reads a compiled `main`'s `Result` answer, if it returned an `err`.
+fn compiled_main_error(
+    program: &deed_mir::Program,
+    answer: Option<&deed_codegen::Value>,
+    memory: &[u8],
+) -> Option<String> {
+    let id = program.find("main")?;
+    let deed_mir::Ty::Aggregate(layout_id) = &program.function(id).ret else {
+        return None;
+    };
+    let layout = program.layouts.get(layout_id.0)?;
+    if !layout.name.starts_with("Result<") {
+        return None;
+    }
+    let word = match answer? {
+        deed_codegen::Value::I64(word) => *word,
+        deed_codegen::Value::I32(word) => *word as i64,
+    };
+    let at = usize::try_from(word).ok()?;
+    let tag = usize::try_from(property_word(memory, at)?).ok()?;
+    let variant = layout.variants.get(tag)?;
+    if variant.name != "err" {
+        return None;
+    }
+    let field = variant.fields.first()?;
+    let slot = at.checked_add(deed_codegen::layout::field_offset(layout.is_tagged(), 0) as usize)?;
+    let payload = property_word(memory, slot)?;
+    match decode_property_word(program, &field.ty, payload, memory, None, &[(); 65]) {
+        Some(value) => Some(display_main_error(&value)),
+        None => Some("the program returned an error".to_string()),
     }
 }
 
@@ -2421,11 +2701,12 @@ fn report_json(
     sources: &SourceMap,
     checks: &[Checked],
     obligations: bool,
+    timings: bool,
 ) -> io::Result<()> {
     write!(
         out,
         "{}",
-        deed_driver::json_report(sources, checks, obligations)
+        deed_driver::json_report_with_timings(sources, checks, obligations, timings)
     )
 }
 
@@ -2642,7 +2923,15 @@ fn retrieve(module: &deed_driver::FetchedModule) -> Result<PathBuf, String> {
     let cache = deed_fetch::Cache::platform_default()
         .map_err(|why| format!("the dependency cache could not be opened: {why}"))?;
     if cache.contains(&module.hash) {
-        return Ok(cache.path(&module.hash));
+        let path = cache.path(&module.hash);
+        // A cache entry is only the expected bytes if its contents still hash
+        // to the name. A corrupt or tampered entry is treated as a miss and
+        // fetched again, rather than compiled under a digest it no longer has.
+        if let Ok(cached) = std::fs::read(&path)
+            && deed_fetch::verify::verify(&module.hash, &cached).is_ok()
+        {
+            return Ok(path);
+        }
     }
 
     let bytes = read_location(&module.url)?;
@@ -2662,8 +2951,14 @@ fn retrieve(module: &deed_driver::FetchedModule) -> Result<PathBuf, String> {
 /// the thing that makes people vendor instead. The hash is checked either way,
 /// so a local file is not a way around the check.
 fn read_location(url: &str) -> Result<Vec<u8>, String> {
-    if let Some(rest) = url.strip_prefix("file://") {
-        return std::fs::read(rest).map_err(|why| format!("`{url}` could not be read: {why}"));
+    if url.starts_with("file://") {
+        // A file URL is a URI, not a path with a prefix cut off. Cutting it
+        // left `/C:/...` on Windows, kept `%20` escapes literal, and treated
+        // `file://host/path` as a relative path. Reuse the language server's
+        // one file-URI decoder rather than write a second one.
+        let path = deed_lsp::uri::to_path(url)
+            .ok_or_else(|| format!("`{url}` is not a local file URL"))?;
+        return std::fs::read(&path).map_err(|why| format!("`{url}` could not be read: {why}"));
     }
     if !url.contains("://") {
         return std::fs::read(url).map_err(|why| format!("`{url}` could not be read: {why}"));
@@ -2987,6 +3282,10 @@ mod component_tests {
     use super::*;
     use deed_mir::{Field, Function, Layout, Program, Ty, Variant};
 
+    fn all_functions(program: &Program) -> Vec<&Function> {
+        program.functions.iter().collect()
+    }
+
     fn record(name: &str, fields: Vec<(&str, Ty)>) -> Layout {
         Layout {
             name: name.to_string(),
@@ -3054,7 +3353,7 @@ mod component_tests {
         let inner = program.add_layout(record("Inner_Record", vec![("flag_value", Ty::Bool)]));
         let outcome = program.add_layout(Layout {
             name: "Outcome_Type".to_string(),
-            choice: false,
+            choice: true,
             variants: vec![
                 Variant {
                     name: "None".to_string(),
@@ -3102,7 +3401,7 @@ mod component_tests {
         assert_eq!(needed, [inner, outcome, outer]);
 
         assert_eq!(
-            generate_wit("demo-module", &program),
+            generate_wit("demo-module", &program, &all_functions(&program)),
             concat!(
                 "package deed:demo-module;\n",
                 "\n",
@@ -3138,7 +3437,7 @@ mod component_tests {
         let mut program = Program::new();
         let only = program.add_layout(Layout {
             name: "Solo_Choice".to_string(),
-            choice: false,
+            choice: true,
             variants: vec![Variant {
                 name: "Only".to_string(),
                 fields: vec![Field {
@@ -3154,7 +3453,7 @@ mod component_tests {
         ));
 
         assert_eq!(
-            generate_wit("solo", &program),
+            generate_wit("solo", &program, &all_functions(&program)),
             concat!(
                 "package deed:solo;\n",
                 "\n",
@@ -3164,6 +3463,115 @@ mod component_tests {
                 "\n",
                 "world component {\n",
                 "    export choose: func(p0: solo-choice) -> solo-choice;\n",
+                "}\n",
+            )
+        );
+    }
+
+    #[test]
+    fn instantiated_generic_layouts_are_records_with_valid_unique_names() {
+        let mut program = Program::new();
+        let pair = program.add_layout(Layout {
+            name: "Pair<Int, Str>".to_string(),
+            choice: false,
+            variants: vec![Variant {
+                name: "Pair".to_string(),
+                fields: vec![
+                    Field {
+                        name: "left".to_string(),
+                        ty: Ty::Int,
+                    },
+                    Field {
+                        name: "right".to_string(),
+                        ty: Ty::Str,
+                    },
+                ],
+            }],
+        });
+        let result = program.add_layout(Layout {
+            name: "Result<Int, Str>".to_string(),
+            choice: true,
+            variants: vec![
+                Variant {
+                    name: "ok".to_string(),
+                    fields: vec![Field {
+                        name: "value".to_string(),
+                        ty: Ty::Int,
+                    }],
+                },
+                Variant {
+                    name: "err".to_string(),
+                    fields: vec![Field {
+                        name: "value".to_string(),
+                        ty: Ty::Str,
+                    }],
+                },
+            ],
+        });
+        program.add_function(Function::new(
+            "keep",
+            vec![Ty::Aggregate(pair), Ty::Aggregate(result)],
+            Ty::Aggregate(pair),
+        ));
+
+        let wit = generate_wit("generic", &program, &all_functions(&program));
+        assert_eq!(
+            wit,
+            concat!(
+                "package deed:generic;\n",
+                "\n",
+                "record pair-int-str {\n",
+                "    left: s64,\n",
+                "    right: string,\n",
+                "}\n",
+                "\n",
+                "variant result-int-str {\n",
+                "    ok(s64),\n",
+                "    err(string),\n",
+                "}\n",
+                "\n",
+                "world component {\n",
+                "    export keep: func(p0: pair-int-str, p1: result-int-str) -> pair-int-str;\n",
+                "}\n",
+            )
+        );
+    }
+
+    #[test]
+    fn colliding_instantiated_layout_names_stay_distinct_inside_lists() {
+        let mut program = Program::new();
+        let first = program.add_layout(record("Pair<Int, Str>", vec![("left", Ty::Int)]));
+        let second = program.add_layout(record("pair_int_str", vec![("middle", Ty::Str)]));
+        let third = program.add_layout(record("Pair_Int_Str", vec![("right", Ty::Bool)]));
+        program.add_function(Function::new(
+            "keep",
+            vec![
+                Ty::List(Box::new(Ty::Aggregate(first))),
+                Ty::Aggregate(second),
+            ],
+            Ty::List(Box::new(Ty::Aggregate(third))),
+        ));
+
+        let wit = generate_wit("collide", &program, &all_functions(&program));
+        assert_eq!(
+            wit,
+            concat!(
+                "package deed:collide;\n",
+                "\n",
+                "record pair-int-str {\n",
+                "    left: s64,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-2 {\n",
+                "    middle: string,\n",
+                "}\n",
+                "\n",
+                "record pair-int-str-3 {\n",
+                "    right: bool,\n",
+                "}\n",
+                "\n",
+                "world component {\n",
+                "    export keep: func(p0: list<pair-int-str>, p1: pair-int-str-2) -> list<pair-int-str-3>;\n",
                 "}\n",
             )
         );
@@ -3196,7 +3604,7 @@ mod component_tests {
         program.add_function(pick);
 
         assert_eq!(
-            generate_wit("guess", &program),
+            generate_wit("guess", &program, &all_functions(&program)),
             concat!(
                 "package deed:guess;\n",
                 "\n",
@@ -3231,7 +3639,7 @@ mod component_tests {
         };
         program.add_function(pick);
 
-        let wit = generate_wit("guess", &program);
+        let wit = generate_wit("guess", &program, &all_functions(&program));
         assert!(
             wit.contains("    import wasi:random/random.roll;\n"),
             "{wit}"
@@ -3254,6 +3662,10 @@ mod compiled_tests {
         for (code, label) in [
             (deed_mir::codes::ASSERTION_FAILED, "evaluated to false"),
             (deed_mir::codes::PRECONDITION_FAILED, "precondition not met"),
+            (
+                deed_mir::codes::POSTCONDITION_FAILED,
+                "postcondition not met",
+            ),
             (deed_mir::codes::NOT_RUNNABLE, "not runnable"),
         ] {
             let trap = deed_codegen::Trap::Failed {
@@ -3466,6 +3878,41 @@ mod compiled_tests {
             Some(deed_interp::Value::List(std::rc::Rc::new(vec![
                 deed_interp::Value::Int(7),
             ])))
+        );
+    }
+}
+
+#[cfg(test)]
+mod stdin_tests {
+    use super::lines_of_input;
+
+    #[test]
+    fn one_newline_is_one_empty_line_and_empty_input_is_none() {
+        assert_eq!(lines_of_input(""), Vec::<String>::new());
+        assert_eq!(lines_of_input("\n"), vec![String::new()]);
+        assert_eq!(lines_of_input("\n\n"), vec![String::new(), String::new()]);
+        assert_eq!(lines_of_input("a\n"), vec!["a"]);
+        assert_eq!(lines_of_input("a\n\n"), vec!["a", ""]);
+        assert_eq!(lines_of_input("a\r\nb\r\n"), vec!["a", "b"]);
+    }
+}
+
+#[cfg(test)]
+mod main_signature_tests {
+    use super::*;
+
+    #[test]
+    fn a_parameterized_system_is_not_a_system() {
+        let mut sources = SourceMap::new();
+        let checked = deed_driver::check_text(
+            &mut sources,
+            "test.deed",
+            "module a\n\nfn main(sys: System<Int>) -> Int { 0 }\n",
+        );
+        let problem = main_signature_problem(&checked).expect("this is not System");
+        assert!(
+            problem.contains("only parameter must be `System`"),
+            "{problem}"
         );
     }
 }
