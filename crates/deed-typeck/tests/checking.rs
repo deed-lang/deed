@@ -2764,6 +2764,46 @@ fn an_imported_record_pattern_can_cover_a_non_choice_match() {
     );
 }
 
+/// A variant with no payload written with its choice name is a value, the
+/// same as a payload variant literal is. The checker used to infer the
+/// receiver `Color` as an expression and reject it as a type.
+#[test]
+fn a_qualified_variant_with_no_payload_is_a_value() {
+    check_ok(
+        "module a\n\n\
+         choice Color { Red, Rgb { n: Int } }\n\n\
+         fn f() -> Color { Color.Red }\n",
+    );
+
+    let deps =
+        universe_of(&["module colors\n\nchoice Color { Red, Rgb { r: Int, g: Int, b: Int } }\n"]);
+    let (sources, checked) = check_source_in(
+        "module a\n\n\
+         use colors.{Color}\n\n\
+         fn f() -> Color { Color.Red }\n\n\
+         fn g() -> Color { Color.Rgb { r: 1, g: 2, b: 3 } }\n",
+        &deps,
+    );
+    assert!(
+        checked.diagnostics.is_empty(),
+        "expected a clean check:\n{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    let generic = universe_of(&["module boxes\n\nchoice Box<T> { Empty, Full { value: T } }\n"]);
+    check_ok_in(
+        "module a\n\nuse boxes.{Box}\n\n\
+         fn f() -> Box<Int> { Box.Empty }\n\n\
+         fn g(b: Box<Int>) -> Int {\n\
+         \x20   match b {\n\
+         \x20       Box.Empty => 0,\n\
+         \x20       Box.Full { value } => value,\n\
+         \x20   }\n\
+         }\n",
+        &generic,
+    );
+}
+
 /// A type parameter and a row variable live in signatures, not in the value
 /// world. Naming one as a value used to fall through to `Unknown`, or absorb
 /// everything, and fail only when the interpreter looked it up.
