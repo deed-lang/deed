@@ -3742,10 +3742,11 @@ impl Lowering<'_> {
         let held = self.function.add_local(subject_ty);
         let value = self.expr(scrutinee)?;
 
-        let ty = match arms.first() {
-            Some(first) => self.ty_at(first.body.span())?,
-            None => Ty::Unit,
-        };
+        // The whole match's recorded type, not the first arm's. When the
+        // first arm leaves by `return` its block is `Never` (lowered as
+        // `Unit`) while a later arm still produces the value; deriving the
+        // chain's type from the first arm failed validation.
+        let ty = self.ty_at(span)?;
 
         // Built back to front, so each arm's else is the chain below it.
         let mut chain = Block {
