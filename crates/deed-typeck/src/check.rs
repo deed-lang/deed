@@ -4968,8 +4968,25 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    Pattern::Tuple { path, .. } | Pattern::Record { path, .. } => {
+                    Pattern::Tuple { path, .. } => {
                         if let Some(last) = path.last()
+                            && let Some(def) = self.resolutions.resolution(last.span)
+                        {
+                            covered.insert(def);
+                        }
+                    }
+                    Pattern::Record { path, fields, .. } => {
+                        // A variant is covered only when its field patterns
+                        // all match unconditionally. `One { n: 5 }` does not
+                        // cover `One { n: 6 }`.
+                        let covers = fields.iter().all(|field| {
+                            field
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| !self.pattern_contains_test(pattern))
+                        });
+                        if covers
+                            && let Some(last) = path.last()
                             && let Some(def) = self.resolutions.resolution(last.span)
                         {
                             covered.insert(def);
@@ -5051,8 +5068,19 @@ impl<'a> Checker<'a> {
                             catch_all.get_or_insert(pattern.span());
                         }
                     },
-                    Pattern::Tuple { path, .. } | Pattern::Record { path, .. } => {
+                    Pattern::Tuple { path, .. } => {
                         if let Some(last) = path.last() {
+                            covered.insert(last.name.clone());
+                        }
+                    }
+                    Pattern::Record { path, fields, .. } => {
+                        let covers = fields.iter().all(|field| {
+                            field
+                                .pattern
+                                .as_ref()
+                                .is_none_or(|pattern| !self.pattern_contains_test(pattern))
+                        });
+                        if covers && let Some(last) = path.last() {
                             covered.insert(last.name.clone());
                         }
                     }
@@ -5117,7 +5145,15 @@ impl<'a> Checker<'a> {
                     Pattern::Path { .. } => {
                         catch_all.get_or_insert(pattern.span());
                     }
-                    Pattern::Tuple { path, .. } => {
+                    Pattern::Tuple { path, elements, .. } => {
+                        // `ok(5)` does not cover `ok(6)`; only an irrefutable
+                        // payload pattern covers the case.
+                        let covers = elements
+                            .iter()
+                            .all(|element| !self.pattern_contains_test(element));
+                        if !covers {
+                            continue;
+                        }
                         let name = path.last().and_then(|last| {
                             let def = self.resolutions.resolution(last.span)?;
                             Some(self.resolutions.def(def).name.clone())
@@ -5171,6 +5207,31 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a pattern contains a test (a literal) somewhere inside it.
+    ///
+    /// Used by exhaustiveness: an arm such as `One { n: 5 }` leaves other
+    /// values of `One` unmatched and so does not cover the variant. A nested
+    /// variant pattern is not treated as a test here: several arms may
+    /// together cover the variants of the nested choice, as `err(TooBig { .. })`
+    /// and `err(Empty)` do.
+    fn pattern_contains_test(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Int { .. }
+            | Pattern::Str { .. }
+            | Pattern::Bool { .. }
+            | Pattern::OneOf { .. } => true,
+            Pattern::Wildcard(_) | Pattern::Path { .. } | Pattern::Error(_) => false,
+            Pattern::Tuple { elements, .. } => elements
+                .iter()
+                .any(|element| self.pattern_contains_test(element)),
+            Pattern::Record { fields, .. } => fields.iter().any(|field| {
+                field
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|pattern| self.pattern_contains_test(pattern))
+            }),
+        }
+    }
     /// The name an `ok(n)` pattern binds, when it binds exactly one.
     fn ok_binding(&self, pattern: &Pattern) -> Option<DefId> {
         let Pattern::Tuple { path, elements, .. } = pattern else {
