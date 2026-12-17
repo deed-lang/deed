@@ -2791,6 +2791,7 @@ impl<'a> Checker<'a> {
             .def_of(&function.sig.name)
             .and_then(|def| self.signatures.get(&def).cloned());
 
+        let handler_operation = declared.is_some();
         let (param_types, ret) = match (&signature, declared) {
             // A handler operation. The effect said what the types are, and
             // anything written here as well would be a second source of truth.
@@ -2814,6 +2815,23 @@ impl<'a> Checker<'a> {
                 (params, ret)
             }
         };
+
+        // A handler operation may leave its parameter and return types out
+        // because the effect already declared them, but when it writes them
+        // they have to agree with the effect. Ignoring the written types let
+        // a handler declare `String` where the effect said `Int` and pass.
+        if handler_operation {
+            for (param, expected) in function.sig.params.iter().zip(&param_types) {
+                if let Some(written) = &param.ty {
+                    let written_ty = self.lower_type(written);
+                    self.assign(&written_ty, expected, None, written.span(), None);
+                }
+            }
+            if let Some(written) = &function.sig.ret {
+                let written_ty = self.lower_type(written);
+                self.assign(&written_ty, &ret, None, written.span(), None);
+            }
+        }
 
         for (param, ty) in function.sig.params.iter().zip(param_types) {
             if let Some(def) = self.def_of(&param.name) {
