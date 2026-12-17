@@ -923,6 +923,32 @@ fn a_handler_literal_from_another_module_is_checked_too() {
 }
 
 #[test]
+fn an_imported_handler_installed_by_name_alone_still_owes_its_state() {
+    let (sources, checked) = check_source_in(
+        "module a\n\n\
+         use other.{Counter, InMemory}\n\n\
+         test \"installing it\" {\n\
+         \x20 with InMemory {\n\
+         \x20   assert Counter.value() == 0\n\
+         \x20 }\n\
+         }\n",
+        &universe_of(&["module other\n\n\
+             effect Counter {\n    fn value() -> Int\n}\n\n\
+             handler InMemory implements Counter {\n\
+             \x20 state count: Int\n\n\
+             \x20 fn value() -> Int { count }\n\
+             }\n"]),
+    );
+    assert_eq!(
+        codes_of(&checked.diagnostics),
+        vec![codes::MISSING_FIELDS],
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+    assert!(rendered(&sources, &checked.diagnostics).contains("count"));
+}
+
+#[test]
 fn a_call_to_an_imported_effect_operation_is_checked() {
     // This one had no type at all, so the arguments, the arity and the result
     // were all unchecked the moment the effect came from another file.
@@ -1631,6 +1657,22 @@ fn naming_a_type_as_a_value_is_reported_with_its_wording() {
     let text = rendered(&sources, &checked.diagnostics);
     assert!(text.contains("`Int` is a type, not a value"), "{text}");
     assert!(text.contains("`Int` cannot be used here"), "{text}");
+}
+
+#[test]
+fn naming_an_effect_operation_as_a_value_is_reported() {
+    let (sources, checked) =
+        check_source("module a\n\neffect E { fn op() -> () }\n\nfn f() -> Int { E.op }\n");
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::NOT_A_VALUE),
+        "{:?}",
+        codes_of(&checked.diagnostics)
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        text.contains("`op` is an effect operation, not a value"),
+        "{text}"
+    );
 }
 
 /// `Int.max` is the same shape and a different question: what is being reached
@@ -2752,5 +2794,40 @@ fn fieldless_variant_patterns_and_choice_mismatches_use_specific_wording() {
     assert!(
         text.contains("matches a variant of `C`, and this is `Int`"),
         "{text}"
+    );
+}
+
+/// A refinement predicate becomes a runtime boolean check when it is not
+/// proven, so it has to type-check as a `Bool`. An `Int`/`String` predicate
+/// used to be accepted and then failed when the guard ran.
+#[test]
+fn a_refinement_predicate_must_be_a_bool() {
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         type Seven = Int where 7\n\n\
+         fn f() -> Seven { 7 }\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `Bool`, found `Int`"), "{text}");
+
+    let (sources, checked) = check_source(
+        "module a\n\n\
+         type Label = String where \"yes\"\n",
+    );
+    let text = rendered(&sources, &checked.diagnostics);
+    assert!(
+        codes_of(&checked.diagnostics).contains(&codes::TYPE_MISMATCH),
+        "{text}"
+    );
+    assert!(text.contains("expected `Bool`, found `String`"), "{text}");
+
+    check_ok(
+        "module a\n\n\
+         type Positive = Int where value > 0\n\n\
+         fn f() -> Positive { 1 }\n",
     );
 }

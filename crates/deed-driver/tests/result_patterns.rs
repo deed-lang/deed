@@ -238,6 +238,46 @@ fn a_binding_in_a_pattern_cannot_shadow_a_parameter() {
 }
 
 #[test]
+fn a_duplicate_field_in_a_pattern_is_refused() {
+    for source in [
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a: x, a: y } => x + y,\n\
+         \x20   }\n\
+         }\n",
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   let P { a, a: y } = p\n\
+         \x20   a + y\n\
+         }\n",
+        "module a\n\nchoice C { One { n: Int } }\n\n\
+         fn f(c: C) -> Int {\n\
+         \x20   match c {\n\
+         \x20       One { n: a, n: b } => a + b,\n\
+         \x20   }\n\
+         }\n",
+    ] {
+        let (sources, checked) = check(source);
+        let text = rendered(&sources, &checked.diagnostics);
+        assert!(
+            codes_of(&checked.diagnostics).contains(&deed_typeck::codes::DUPLICATE_PATTERN_FIELD),
+            "should refuse duplicate pattern field:\n{text}"
+        );
+        assert!(text.contains("is named twice in this pattern"), "{text}");
+    }
+
+    check_ok(
+        "module a\n\nrecord P { a: Int, b: Int }\n\n\
+         fn f(p: P) -> Int {\n\
+         \x20   match p {\n\
+         \x20       P { a: x, b: y } => x + y,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
+
+#[test]
 fn renaming_the_binding_fixes_it() {
     check_ok(&with_prelude(
         "fn handled(limit: Int) -> Int {\n\
@@ -308,6 +348,42 @@ fn variant_and_record_patterns_must_match_the_scrutinee_type_and_fields() {
          \x20   match c {\n\
          \x20       A => 0,\n\
          \x20       B { n } => n,\n\
+         \x20   }\n\
+         }\n",
+    );
+}
+
+/// A literal pattern is a claim about the scrutinee's type. An `Int` literal
+/// never matches a `String`, and a `Bool` literal never matches an `Int`;
+/// these used to check cleanly because literal patterns bind nothing.
+#[test]
+fn literal_patterns_are_checked_against_the_scrutinee_type() {
+    let (sources, checked) = check(
+        "module a\n\n\
+         fn f(s: String) -> Int {\n\
+         \x20   match s {\n\
+         \x20       5 => 1,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    );
+    assert!(
+        codes_of(&checked.diagnostics).contains(&deed_typeck::codes::PATTERN_MISMATCH),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+    assert!(
+        rendered(&sources, &checked.diagnostics).contains("can only match `Int`"),
+        "{}",
+        rendered(&sources, &checked.diagnostics)
+    );
+
+    check_ok(
+        "module a\n\n\
+         fn f(s: String) -> Int {\n\
+         \x20   match s {\n\
+         \x20       \"yes\" => 1,\n\
+         \x20       _ => 0,\n\
          \x20   }\n\
          }\n",
     );

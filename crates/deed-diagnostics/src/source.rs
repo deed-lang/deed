@@ -72,7 +72,20 @@ impl SourceFile {
             Err(next) => next - 1,
         };
         let line_start = self.line_starts[line_index] as usize;
-        let column = self.text[line_start..offset as usize].chars().count() as u32 + 1;
+        // A byte order mark is not part of the program, and the lexer starts
+        // after it. Counting it as a column would move every diagnostic on the
+        // first line one column to the right.
+        let content_start = if line_index == 0 && self.text.starts_with('\u{FEFF}') {
+            line_start + '\u{FEFF}'.len_utf8()
+        } else {
+            line_start
+        };
+        let offset = offset as usize;
+        let column = if offset <= content_start {
+            1
+        } else {
+            self.text[content_start..offset].chars().count() as u32 + 1
+        };
         Location {
             line: line_index as u32 + 1,
             column,
@@ -84,7 +97,10 @@ impl SourceFile {
         if line == 0 || line > self.line_count() {
             return "";
         }
-        let start = self.line_starts[line as usize - 1] as usize;
+        let mut start = self.line_starts[line as usize - 1] as usize;
+        if line == 1 && self.text.starts_with('\u{FEFF}') {
+            start += '\u{FEFF}'.len_utf8();
+        }
         let end = self
             .line_starts
             .get(line as usize)
@@ -162,6 +178,18 @@ mod tests {
             file.location(offset),
             super::Location { line: 1, column: 5 }
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() {
+        let text = "\u{FEFF}module @\n";
+        let (map, id) = map(text);
+        let file = map.file(id);
+        let at = text.find('@').unwrap() as u32;
+        assert_eq!(file.location(at), super::Location { line: 1, column: 8 });
+        assert_eq!(file.location(0), super::Location { line: 1, column: 1 });
+        assert_eq!(file.location(1), super::Location { line: 1, column: 1 });
+        assert_eq!(file.line_text(1), "module @");
     }
 
     #[test]

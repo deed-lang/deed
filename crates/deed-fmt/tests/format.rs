@@ -245,9 +245,35 @@ const DECISIONS: &[Decision] = &[
         tokens: Tokens::Kept,
     },
     Decision {
+        // The width limit is a number of characters. Measuring bytes makes a
+        // line full of accented text wrap even when it is well under 90
+        // columns on screen.
+        name: "line width counts characters, not bytes",
+        spellings: &[
+            "module a\n\nfn combine(a: String, b: String) -> String { a + b }\n\nfn f() -> String {\n    combine(\"éééééééééééééééééééééééééééééé\", \"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü\")\n}\n",
+        ],
+        wants: &[
+            Want::Says(
+                "    combine(\"éééééééééééééééééééééééééééééé\", \"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü\")\n",
+            ),
+            Want::Avoids("combine(\n"),
+        ],
+        tokens: Tokens::Kept,
+    },
+    Decision {
         name: "at most one blank line survives",
         spellings: &["module a\n\nfn f() -> Int {\n    let x = 1\n\n\n\n\n    x\n}\n"],
         wants: &[Want::Says("let x = 1\n\n"), Want::Avoids("\n\n\n")],
+        tokens: Tokens::Kept,
+    },
+    Decision {
+        // No blank line between the module line and the declaration, and a
+        // comment sitting after the declaration's opening brace. The gap the
+        // formatter inserts between items belongs outside the declaration and
+        // must not be counted as a blank line inside it on the next pass.
+        name: "a comment after an opening brace stays on its line",
+        spellings: &["module a\nrecord R { // why\n    x: Int,\n}\n"],
+        wants: &[Want::Says("record R { // why\n"), Want::Avoids("{\n\n")],
         tokens: Tokens::Kept,
     },
     Decision {
@@ -380,6 +406,31 @@ fn formatting_is_idempotent() {
         let once = fmt(source);
         let twice = fmt(&once);
         assert_eq!(once, twice, "`{name}` changed on a second pass:\n{once}");
+    }
+}
+
+/// A declaration's opening brace is a line the author can comment on, in every
+/// form that has one. The formatter used to treat the item gap it inserted as
+/// a blank line inside the declaration on the next pass, so a second run added
+/// an empty line after the brace. The comment belongs on the brace's line in
+/// both passes.
+#[test]
+fn a_comment_after_an_opening_brace_survives_a_second_pass_in_every_declaration() {
+    let sources = [
+        "module a\nrecord R { // why\n    x: Int,\n}\n",
+        "module a\nchoice C { // why\n    One,\n}\n",
+        "module a\neffect E { // why\n    fn op() -> ()\n}\n",
+        "module a\nhandler H implements E { // why\n    state n: Int\n    fn op() -> () {}\n}\n",
+        "module a\nfn f() -> Int { // why\n    1\n}\n",
+    ];
+    for source in sources {
+        let once = fmt(source);
+        let twice = fmt(&once);
+        assert_eq!(once, twice, "changed on a second pass:\n{source}");
+        assert!(
+            once.contains("{ // why\n"),
+            "the comment left the brace's line:\n{once}"
+        );
     }
 }
 
@@ -571,6 +622,62 @@ fn generated_layouts_feed_the_formatter_properties() {
 }
 
 // -- broken input ----------------------------------------------------------
+
+#[test]
+fn call_and_assignment_prefixes_count_characters_for_wrapping() {
+    let mut items = vec!["1"; 28];
+    items[0] = "11";
+    let list = format!("[{}]", items.join(", "));
+    assert_eq!(list.chars().count(), 85);
+    let source = format!("module a\n\nfn f(xs: List<Int>) -> Int {{\n    f({list})\n}}\n");
+    let rendered = fmt(&source);
+    assert!(
+        rendered.contains("    f([\n"),
+        "a 92-column call should wrap:\n{rendered}"
+    );
+
+    let list = format!("[{}]", vec!["1"; 26].join(", "));
+    assert_eq!(list.chars().count(), 78);
+    let source = format!(
+        "module a\n\neffect E {{\n    fn go() -> ()\n}}\n\nhandler H implements E {{\n    state xs: List<Int>\n\n    fn go() -> () {{\n        xs = {list}\n    }}\n}}\n"
+    );
+    let rendered = fmt(&source);
+    assert!(
+        rendered.contains("        xs = [\n"),
+        "a 91-column assignment should wrap:\n{rendered}"
+    );
+
+    let mut items = vec!["1"; 26];
+    items[0] = "11";
+    let list = format!("[{}]", items.join(", "));
+    assert_eq!(list.chars().count(), 79);
+    let source = format!(
+        "module a\n\neffect E {{\n    fn go() -> ()\n}}\n\nhandler H implements E {{\n    state x: List<Int>\n\n    fn go() -> () {{\n        x = {list}\n    }}\n}}\n"
+    );
+    let rendered = fmt(&source);
+    assert!(
+        rendered.contains("        x = [\n"),
+        "a 91-column assignment with a one-character target should wrap:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_handler_signature_counts_its_indentation_when_deciding_to_wrap() {
+    let source = "module a\n\n\
+         effect E {\n\
+         \x20   fn go(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> String\n\
+         }\n\n\
+         handler H implements E {\n\
+         \x20   fn go(aaaaaaaaaa, bbbbbbbbbb, cccccccccc, dddddddddd, eeeeeeeeee, ffffffffff) -> String {\n\
+         \x20       \"\"\n\
+         \x20   }\n\
+         }\n";
+    let rendered = fmt(source);
+    assert!(
+        rendered.contains(")\n        -> String\n"),
+        "a 91-column indented signature should wrap its return type:\n{rendered}"
+    );
+}
 
 #[test]
 fn a_file_that_does_not_parse_is_refused() {

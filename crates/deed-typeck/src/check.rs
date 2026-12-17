@@ -758,7 +758,8 @@ impl<'a> Checker<'a> {
                         if let Some(subject) = subject {
                             self.def_types.insert(subject, base);
                         }
-                        self.infer(predicate);
+                        let ty = self.infer(predicate);
+                        self.assign(&ty, &Ty::Bool, Some(predicate), predicate.span(), None);
                     } else {
                         self.declare_type_params(def, &alias.generics);
                         // Force the expansion now so a cycle is reported once,
@@ -3414,6 +3415,10 @@ impl<'a> Checker<'a> {
                 if let Some(def) = self.resolutions.resolution(name.span) {
                     return match self.resolutions.def(def).kind {
                         DefKind::Variant => self.variant_ty(def),
+                        DefKind::EffectOp => {
+                            self.not_a_value(name, "an effect operation");
+                            Ty::Unknown
+                        }
                         _ => Ty::Unknown,
                     };
                 }
@@ -3594,23 +3599,51 @@ impl<'a> Checker<'a> {
         let Some(def) = self.def_of(ident) else {
             return;
         };
-        if self.resolutions.def(def).kind != DefKind::Handler {
-            return;
+        match self.resolutions.def(def).kind {
+            DefKind::Handler => {
+                let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
+                    return;
+                };
+                let state = state.clone();
+                let name = self.types.name_of(def).to_string();
+                let declared_here = self.resolutions.def(def).span;
+                self.check_literal_fields(
+                    &state,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((None, declared_here)),
+                );
+            }
+            DefKind::Import => {
+                let Some(module) = self.resolutions.import_module(def).map(str::to_string) else {
+                    return;
+                };
+                let name = self.resolutions.def(def).name.clone();
+                let Some(SurfaceItem::Handler {
+                    state,
+                    state_spans,
+                    declared: at,
+                }) = self.world.get(&module, &name)
+                else {
+                    return;
+                };
+                let state = state.clone();
+                let state_spans = state_spans.clone();
+                let at = *at;
+                let declared = external_fields(&state, Some((&state_spans, at.file)));
+                self.check_literal_fields(
+                    &declared,
+                    &[],
+                    ident.span,
+                    &name,
+                    0,
+                    Some((Some(at.file), at.span)),
+                );
+            }
+            _ => {}
         }
-        let Some(Nominal::Handler { state }) = self.types.nominal(def) else {
-            return;
-        };
-        let state = state.clone();
-        let name = self.types.name_of(def).to_string();
-        let declared_here = self.resolutions.def(def).span;
-        self.check_literal_fields(
-            &state,
-            &[],
-            ident.span,
-            &name,
-            0,
-            Some((None, declared_here)),
-        );
     }
 
     /// Refuses a closure that names the handler state around it.
@@ -4024,6 +4057,94 @@ impl<'a> Checker<'a> {
     ///
     /// The unknown type absorbing is what stands in for the unification
     /// there is none of.
+    /// Whether a value of this type can be folded by `hash`.
+    ///
+    /// The top-level check used to name only a function or capability type
+    /// directly, so a function or capability buried in a list, record, choice
+    /// or `Result` passed `hash` and then failed at run time (or, compiled,
+    /// folded an identity word). The check walks the shape the same way the
+    /// hash itself does. A type parameter is allowed because a generic
+    /// function may hash its parameter without a bound; recursive nominal
+    /// types are visited once, which is enough to check every field.
+    fn is_hashable(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.is_hashable_inner(ty, &mut seen)
+    }
+
+    fn is_hashable_inner(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        if is_capability(ty) {
+            return false;
+        }
+        match ty {
+            Ty::Fn { .. } => false,
+            Ty::List(element) => self.is_hashable_inner(element, seen),
+            Ty::Result(ok, err) => {
+                self.is_hashable_inner(ok, seen) && self.is_hashable_inner(err, seen)
+            }
+            Ty::Named { def, args } => {
+                let key = format!("local:{}", def.index());
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.types.nominal(*def) {
+                    Some(Nominal::Refinement { base, .. }) => self.is_hashable_inner(base, seen),
+                    Some(Nominal::Record { fields }) => {
+                        let bindings = bindings_for(args);
+                        fields.iter().all(|field| {
+                            self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                        })
+                    }
+                    Some(Nominal::Choice { variants }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|field| {
+                                    self.is_hashable_inner(&field.ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(Nominal::Handler { .. }) => false,
+                    None => true,
+                }
+            }
+            Ty::External { module, name, args } => {
+                let key = format!("external:{module}:{name}");
+                if !seen.insert(key) {
+                    return true;
+                }
+                match self.world.get(module, name) {
+                    Some(SurfaceItem::Record { fields, .. }) => {
+                        let bindings = bindings_for(args);
+                        fields
+                            .iter()
+                            .all(|(_, ty)| self.is_hashable_inner(&ty.substitute(&bindings), seen))
+                    }
+                    Some(SurfaceItem::Choice { variants, .. }) => {
+                        let bindings = bindings_for(args);
+                        variants.iter().all(|variant| {
+                            variant.fields.as_deref().is_none_or(|fields| {
+                                fields.iter().all(|(_, ty)| {
+                                    self.is_hashable_inner(&ty.substitute(&bindings), seen)
+                                })
+                            })
+                        })
+                    }
+                    Some(SurfaceItem::Refinement { base }) => self.is_hashable_inner(base, seen),
+                    Some(SurfaceItem::Handler { .. }) => false,
+                    _ => true,
+                }
+            }
+            Ty::Unknown
+            | Ty::Never
+            | Ty::Unit
+            | Ty::Int
+            | Ty::Str
+            | Ty::Bool
+            | Ty::Param { .. } => true,
+        }
+    }
+
     fn infer_prelude_call(&mut self, name: &str, args: &'a [Expr], span: Span) -> Ty {
         let types: Vec<Ty> = args.iter().map(|arg| self.infer(arg)).collect();
 
@@ -4065,8 +4186,7 @@ impl<'a> Checker<'a> {
         // nothing a program is allowed to know, which is what makes holding
         // one mean something.
         if name == "hash" {
-            let receiver = self.widen(&types[0]);
-            if matches!(receiver, Ty::Fn { .. }) || is_capability(&receiver) {
+            if !self.is_hashable(&types[0]) {
                 let described = self.types.describe(&types[0]);
                 self.emit(
                     Diagnostic::error(
@@ -5062,13 +5182,24 @@ impl<'a> Checker<'a> {
     fn bind_pattern(&mut self, pattern: &Pattern, ty: &Ty) {
         match pattern {
             Pattern::Wildcard(_)
-            | Pattern::Int { .. }
-            | Pattern::Str { .. }
-            | Pattern::Bool { .. }
             // An alternative binds nothing, which the resolver enforces, so
             // there is nothing here to give a type to.
             | Pattern::OneOf { .. }
             | Pattern::Error(_) => {}
+            Pattern::Int { value, span } => {
+                self.check_literal_pattern(ty, Ty::Int, &format!("`{value}`"), *span);
+            }
+            Pattern::Str { value, span } => {
+                self.check_literal_pattern(
+                    ty,
+                    Ty::Str,
+                    &format!("the string `{}`", value.escape_debug()),
+                    *span,
+                );
+            }
+            Pattern::Bool { value, span } => {
+                self.check_literal_pattern(ty, Ty::Bool, &format!("`{value}`"), *span);
+            }
 
             Pattern::Path { segments, .. } => {
                 if let Some(only) = segments.first()
@@ -5170,7 +5301,26 @@ impl<'a> Checker<'a> {
                     _ => HashMap::new(),
                 };
 
+                let mut seen: HashMap<&str, Span> = HashMap::new();
                 for field in fields {
+                    if let Some(first) = seen.get(field.name.name.as_str()) {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::DUPLICATE_PATTERN_FIELD,
+                                self.file,
+                                field.name.span,
+                                format!("field `{}` is named twice in this pattern", field.name.name),
+                            )
+                            .with_primary_label("named again here")
+                            .with_secondary(*first, "first named here")
+                            .with_note(
+                                "a pattern matches each field once; remove the repeated field",
+                            ),
+                        );
+                    } else {
+                        seen.insert(field.name.name.as_str(), field.name.span);
+                    }
+
                     let field_ty = variant_fields
                         .as_ref()
                         .and_then(|fields| fields.iter().find(|f| f.name == field.name.name))
@@ -5297,6 +5447,31 @@ impl<'a> Checker<'a> {
                 self.file,
                 last.span,
                 format!("`{}` {verb} {expected}, and this is {described}", last.name),
+            )
+            .with_primary_label("cannot match this type"),
+        );
+    }
+
+    /// Whether a literal pattern can match a value of `ty` at all.
+    ///
+    /// Naming what the literal is (`5`, `"five"`, `true`) against a scrutinee
+    /// of a different type used to check cleanly because a literal pattern has
+    /// no binders for `bind_pattern` to type; the arm then never matched. A
+    /// refinement widens to its base here as everywhere else, and an unknown
+    /// scrutinee stays quiet because a diagnostic is already on its way.
+    fn check_literal_pattern(&mut self, ty: &Ty, expected: Ty, written: &str, span: Span) {
+        let widened = self.widen(ty);
+        if widened.absorbs() || widened == expected {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        let expected = self.types.describe(&expected);
+        self.emit(
+            Diagnostic::error(
+                codes::PATTERN_MISMATCH,
+                self.file,
+                span,
+                format!("{written} can only match {expected}, and this is {described}"),
             )
             .with_primary_label("cannot match this type"),
         );
