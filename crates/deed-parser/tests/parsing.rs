@@ -1762,7 +1762,52 @@ fn a_function_type_needs_its_return_type() {
     assert!(!parsed.diagnostics.is_empty());
 }
 
+#[test]
+fn row_parameters_are_rejected_on_type_declarations() {
+    for source in [
+        "module a\n\nrecord R<uses r> {\n    x: Int,\n}\n",
+        "module a\n\nchoice C<uses r> {\n    One,\n}\n",
+        "module a\n\ntype T<uses r> = Int\n",
+    ] {
+        let (sources, parsed) = parse_source(source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::UNEXPECTED_TOKEN],
+            "{source}"
+        );
+        let text = render_human(&sources, &parsed.diagnostics[0]);
+        assert!(
+            text.contains("`r` is a row variable, and a type declaration cannot take one"),
+            "{text}"
+        );
+    }
+}
+
 // -- contract rules --------------------------------------------------------
+
+#[test]
+fn the_smallest_int_literal_accepts_postfix_operations() {
+    let parsed = parse_ok("module a\n\nfn f() -> Int {\n    -9223372036854775808.field\n}\n");
+    let Item::Function(function) = &parsed.module.items[0] else {
+        panic!("expected a function");
+    };
+    let Expr::Field { receiver, name, .. } = function
+        .body
+        .tail
+        .as_deref()
+        .expect("a field expression tail")
+    else {
+        panic!("expected a field access on the literal");
+    };
+    assert!(matches!(
+        &**receiver,
+        Expr::Int {
+            value: i64::MIN,
+            ..
+        }
+    ));
+    assert_eq!(name.name, "field");
+}
 
 #[test]
 fn contract_clauses_must_be_in_canonical_order() {
@@ -1791,6 +1836,27 @@ fn a_repeated_clause_is_reported_and_still_collected() {
     };
     // Reported, but not thrown away. Later passes still see both effects.
     assert_eq!(function.contract.uses.len(), 2);
+}
+
+#[test]
+fn an_empty_contract_clause_is_reported() {
+    for (kw, source) in [
+        ("where", "module a\n\nfn f() -> Int where { 1 }\n"),
+        ("uses", "module a\n\nfn f() -> Int uses { 1 }\n"),
+        ("ensures", "module a\n\nfn f() -> Int ensures { 1 }\n"),
+    ] {
+        let (sources, parsed) = parse_source(source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::UNEXPECTED_TOKEN],
+            "`{kw}` with no items should be one syntax error"
+        );
+        let text = render_human(&sources, &parsed.diagnostics[0]);
+        assert!(
+            text.contains(&format!("`{kw}` needs at least one clause before the body")),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -2756,4 +2822,72 @@ fn a_bare_return_does_not_swallow_the_next_line() {
             Stmt::Return { value: None, .. }
         ));
     }
+}
+
+/// Deep nesting used to overflow the host stack and kill the process instead
+/// of producing a diagnostic. It is reported once and the rest of the file is
+/// not allowed to compound it.
+#[test]
+fn nesting_past_the_limit_is_reported_rather_than_overflowing_the_stack() {
+    let open = "(".repeat(20_000);
+    let close = ")".repeat(20_000);
+    let (_, parsed) = parse_source(&format!(
+        "module a\n\nfn f() -> Int {{\n    {open}1{close}\n}}\n"
+    ));
+    assert_eq!(
+        codes_of(&parsed.diagnostics),
+        vec![codes::TOO_DEEPLY_NESTED],
+        "one nesting report, not a cascade"
+    );
+}
+
+/// A left-associative chain builds a deep tree without recursing, so it has
+/// to spend the same budget as nesting does.
+#[test]
+fn a_very_long_operator_chain_is_reported_rather_than_building_a_deep_tree() {
+    let chain = format!("1{}", " + 1".repeat(20_000));
+    let (_, parsed) = parse_source(&format!("module a\n\nfn f() -> Int {{\n    {chain}\n}}\n"));
+    assert_eq!(
+        codes_of(&parsed.diagnostics),
+        vec![codes::TOO_DEEPLY_NESTED],
+        "one nesting report, not a cascade"
+    );
+}
+
+#[test]
+fn every_syntactic_context_shares_the_nesting_limit() {
+    let types = format!(
+        "module a\n\nfn f(x: {}Int{}) -> Int {{ 0 }}\n",
+        "List<".repeat(200),
+        ">".repeat(200)
+    );
+    let unary = format!(
+        "module a\n\nfn f() -> Bool {{\n    {}true\n}}\n",
+        "!".repeat(200)
+    );
+    let pattern = format!(
+        "module a\n\nfn f(v: Int) -> Int {{\n    match v {{\n        {}x{} => 1,\n        _ => 0,\n    }}\n}}\n",
+        "ok(".repeat(200),
+        ")".repeat(200)
+    );
+    for source in [types, unary, pattern] {
+        let (_, parsed) = parse_source(&source);
+        assert_eq!(
+            codes_of(&parsed.diagnostics),
+            vec![codes::TOO_DEEPLY_NESTED],
+            "one nesting report in this context"
+        );
+    }
+}
+
+/// The limit is far past ordinary code, so a deeply but reasonably nested
+/// declaration still parses.
+#[test]
+fn ordinary_nesting_is_not_touched_by_the_limit() {
+    let open = "(".repeat(40);
+    let close = ")".repeat(40);
+    let parsed = parse_ok(&format!(
+        "module a\n\nfn f() -> Int {{\n    {open}1{close}\n}}\n"
+    ));
+    assert!(parsed.diagnostics.is_empty());
 }
