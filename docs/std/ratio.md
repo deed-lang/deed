@@ -394,6 +394,18 @@ assert text(whole(3), 2) == "3.00"
 assert !is_zero(whole(1))
 ```
 
+#### `a large whole number renders without doubling past Int`
+
+```deed
+assert text(whole(4611686018427387904), 0) == "4611686018427387904"
+assert text(whole(Int.max), 0) == "9223372036854775807"
+assert text(whole(Int.min), 0) == "-9223372036854775808"
+assert text(whole(0 - 4611686018427387904), 0) == "-4611686018427387904"
+assert scaled(whole(Int.max), 1) == Int.max
+assert rounded_whole(whole(Int.max)) == Int.max
+assert rounded_whole(whole(Int.min)) == Int.min
+```
+
 ## `zero`
 
 ### Behavior and limits
@@ -896,6 +908,45 @@ assert truncated(simplified(0 - 7, 2)) == 0 - 3
 assert truncated(whole(4)) == 4
 ```
 
+## `rounded_whole`
+
+### Behavior and limits
+
+`value` rounded to the nearest whole number, half away from zero.
+
+Quotient and remainder rather than `top * 2` or `bottom * 2`: doubling a
+valid numerator near `Int.max` or `Int.min` overflows even when the rounded
+answer itself fits comfortably.
+
+### Signature
+
+```deed
+fn rounded_whole(value: Ratio) -> Int
+```
+
+### Row variables
+
+`none`
+
+### Declared row
+
+`pure`
+
+### Contract
+
+```deed
+pure
+```
+
+### Examples from `std/ratio.deed`
+
+#### `a large whole number renders without doubling past Int`
+
+```deed
+assert rounded_whole(whole(Int.max)) == Int.max
+assert rounded_whole(whole(Int.min)) == Int.min
+```
+
 ## `scaled`
 
 ### Behavior and limits
@@ -935,6 +986,12 @@ assert scaled(simplified(7, 2), 1) == 4
 assert scaled(simplified(0 - 7, 2), 1) == 0 - 4
 assert scaled(simplified(2, 3), 100) == 67
 assert scaled(whole(5), 3) == 15
+```
+
+#### `a large whole number renders without doubling past Int`
+
+```deed
+assert scaled(whole(Int.max), 1) == Int.max
 ```
 
 ## `power_of_ten`
@@ -1075,6 +1132,15 @@ assert text(simplified(1, 8), 4) == "0.1250"
 assert text(whole(3), 2) == "3.00"
 assert text(zero(), 2) == "0.00"
 assert text(simplified(1, 3), 0 - 2) == "0"
+```
+
+#### `a large whole number renders without doubling past Int`
+
+```deed
+assert text(whole(4611686018427387904), 0) == "4611686018427387904"
+assert text(whole(Int.max), 0) == "9223372036854775807"
+assert text(whole(Int.min), 0) == "-9223372036854775808"
+assert text(whole(0 - 4611686018427387904), 0) == "-4611686018427387904"
 ```
 
 ## `percent_text`
