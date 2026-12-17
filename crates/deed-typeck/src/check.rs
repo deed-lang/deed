@@ -1,4 +1,4 @@
-//! Type checking.
+﻿//! Type checking.
 //!
 //! Bidirectional and local. There is no global inference and no unification
 //! variables, which is a decision worth stating plainly rather than leaving to
@@ -22,7 +22,7 @@ use deed_ast::{
     MatchArm, Module, Outcome, Pattern, Stmt, Type, TypeAlias, UnaryOp,
 };
 use deed_diagnostics::{Applicability, Diagnostic, FileId, Span};
-use deed_resolve::{DefId, DefKind, Resolutions, RowLowering};
+use deed_resolve::{DefId, DefKind, ExportKind, Resolutions, RowLowering};
 
 use crate::codes;
 use crate::facts::{self, Facts, Guarantee, Promise, Range, Truth};
@@ -220,6 +220,12 @@ struct Signature {
     /// with no contract costs no allocation. Shared, because a signature is
     /// cloned to instantiate it at a call and the clauses do not change.
     requires: Option<Rc<Requires>>,
+}
+
+/// The nominal type a variant or record pattern names.
+enum PatternOwner {
+    Local(DefId),
+    External { module: String, name: String },
 }
 
 struct Checker<'a> {
@@ -5202,7 +5208,33 @@ impl<'a> Checker<'a> {
                     && self.resolutions.def(def).kind == DefKind::Local
                 {
                     self.def_types.insert(def, ty.clone());
+                    return;
                 }
+                // A path that names a variant is a test on the scrutinee's
+                // choice, not a binder. A variant of some other choice never
+                // matches this value, and used to check cleanly because a
+                // path pattern binds nothing.
+                let Some(last) = segments.last() else {
+                    return;
+                };
+                let Some(def) = self.resolutions.resolution(last.span) else {
+                    return;
+                };
+                let is_variant = match self.resolutions.def(def).kind {
+                    DefKind::Variant => true,
+                    DefKind::Import => self
+                        .resolutions
+                        .import(def)
+                        .is_some_and(|export| export.kind == ExportKind::Variant),
+                    _ => false,
+                };
+                if !is_variant {
+                    return;
+                }
+                let Some((owner, _)) = self.pattern_owner(def, last) else {
+                    return;
+                };
+                self.check_pattern_owner(ty, &owner, last, "matches");
             }
 
             Pattern::Tuple {
@@ -5211,11 +5243,53 @@ impl<'a> Checker<'a> {
                 span,
             } => self.bind_result_pattern(path, elements, *span, ty),
 
-            Pattern::Record { path, fields, .. } => {
-                let variant_fields = path
-                    .last()
-                    .and_then(|last| self.resolutions.resolution(last.span))
-                    .and_then(|def| self.variant_fields(def));
+            Pattern::Record { path, fields, span } => {
+                let last = path.last();
+                let resolved = last.and_then(|last| {
+                    self.resolutions
+                        .resolution(last.span)
+                        .map(|def| (def, last))
+                });
+                let owned = resolved.and_then(|(def, last)| {
+                    self.pattern_owner(def, last).map(|owner| (def, last, owner))
+                });
+                if let Some((_, last, (owner, declared_fields))) = &owned {
+                    // The pattern names some other choice or record than the
+                    // value being matched; the arm can never be taken.
+                    self.check_pattern_owner(ty, owner, last, "matches");
+                    let widened = self.widen(ty);
+                    let declared = declared_fields.as_deref().unwrap_or(&[]);
+                    if declared.is_empty() && !fields.is_empty() && !widened.absorbs() {
+                        self.emit(
+                            Diagnostic::error(
+                                codes::PATTERN_MISMATCH,
+                                self.file,
+                                *span,
+                                format!("`{}` has no fields, and this pattern names some", last.name),
+                            )
+                            .with_primary_label("this variant carries no fields"),
+                        );
+                    }
+                    for field in fields {
+                        let found = declared
+                            .iter()
+                            .find(|declared| declared.name == field.name.name);
+                        if found.is_none() && !declared.is_empty() && !widened.absorbs() {
+                            self.emit(
+                                Diagnostic::error(
+                                    codes::PATTERN_MISMATCH,
+                                    self.file,
+                                    field.name.span,
+                                    format!("`{}` has no field `{}`", last.name, field.name.name),
+                                )
+                                .with_primary_label("no such field"),
+                            );
+                        }
+                    }
+                }
+                let variant_fields = owned
+                    .as_ref()
+                    .and_then(|(_, _, (_, declared))| declared.clone());
 
                 // What the scrutinee was applied to, so a binder reads at the
                 // type the value actually has. `Some { value }` on an
@@ -5264,6 +5338,118 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Which choice or record a variant or record pattern names, and the
+    /// fields it declares.
+    fn pattern_owner(
+        &self,
+        def: DefId,
+        last: &Ident,
+    ) -> Option<(PatternOwner, Option<Vec<FieldTy>>)> {
+        let data = self.resolutions.def(def);
+        match data.kind {
+            DefKind::Record => {
+                let fields = self.variant_fields(def)?;
+                Some((PatternOwner::Local(def), Some(fields)))
+            }
+            DefKind::Variant => {
+                let parent = data.parent?;
+                Some((PatternOwner::Local(parent), self.variant_fields(def)))
+            }
+            DefKind::Import => {
+                let module = self.resolutions.import_module(def)?.to_string();
+                let export = self.resolutions.import(def)?;
+                let surface = self.world.get(&module, &last.name)?;
+                match (export.kind, surface) {
+                    (ExportKind::Record, SurfaceItem::Record { fields, .. }) => {
+                        let fields = fields
+                            .iter()
+                            .map(|(name, ty)| FieldTy {
+                                name: name.clone(),
+                                ty: ty.clone(),
+                                span: Span::at(0),
+                                file: None,
+                            })
+                            .collect();
+                        Some((
+                            PatternOwner::External {
+                                module,
+                                name: last.name.clone(),
+                            },
+                            Some(fields),
+                        ))
+                    }
+                    (ExportKind::Variant, SurfaceItem::Variant { choice, fields, .. }) => {
+                        let fields = fields.as_ref().map(|fields| {
+                            fields
+                                .iter()
+                                .map(|(name, ty)| FieldTy {
+                                    name: name.clone(),
+                                    ty: ty.clone(),
+                                    span: Span::at(0),
+                                    file: None,
+                                })
+                                .collect()
+                        });
+                        Some((
+                            PatternOwner::External {
+                                module,
+                                name: choice.to_string(),
+                            },
+                            fields,
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports a pattern naming a choice or record other than the one the
+    /// scrutinee has. A refinement widens to its base, and an unknown
+    /// scrutinee stays quiet because a diagnostic is already on its way.
+    fn check_pattern_owner(&mut self, ty: &Ty, owner: &PatternOwner, last: &Ident, verb: &str) {
+        let widened = self.widen(ty);
+        if widened.absorbs() {
+            return;
+        }
+        let matches = match (owner, &widened) {
+            (PatternOwner::Local(def), Ty::Named { def: found, .. }) => def == found,
+            (
+                PatternOwner::External { module, name },
+                Ty::External {
+                    module: found_module,
+                    name: found_name,
+                    ..
+                },
+            ) => module.as_str() == found_module.as_ref() && name.as_str() == found_name.as_ref(),
+            _ => false,
+        };
+        if matches {
+            return;
+        }
+        let described = self.types.describe(&widened);
+        let expected = match owner {
+            PatternOwner::Local(def) => {
+                let data = self.resolutions.def(*def);
+                match data.kind {
+                    DefKind::Choice => format!("a variant of `{}`", data.name),
+                    _ => format!("the record `{}`", data.name),
+                }
+            }
+            PatternOwner::External { name, .. } => format!("`{name}`"),
+        };
+        self.emit(
+            Diagnostic::error(
+                codes::PATTERN_MISMATCH,
+                self.file,
+                last.span,
+                format!("`{}` {verb} {expected}, and this is {described}", last.name),
+            )
+            .with_primary_label("cannot match this type"),
+        );
     }
 
     /// Whether a literal pattern can match a value of `ty` at all.
