@@ -3410,7 +3410,9 @@ impl Lowering<'_> {
         name: &str,
         span: Span,
     ) -> Result<(crate::EffectId, crate::LayoutId, Vec<crate::FuncId>), Unlowered> {
-        if let Some(found) = self.answered.get(name) {
+        let owner = self.units[self.at].handler_from.get(name).copied();
+        let key = format!("{}/{}", self.units[owner.unwrap_or(self.at)].path, name);
+        if let Some(found) = self.answered.get(&key) {
             return Ok(found.clone());
         }
 
@@ -3419,9 +3421,8 @@ impl Lowering<'_> {
         // is why borrowing it was enough to get this far, but its operations
         // are code: every name in them was resolved over there, and read here
         // they resolved to nothing at all.
-        let owner = self.units[self.at].handler_from.get(name).copied();
         let was = owner.map(|at| self.enter(at));
-        let answered = self.answer_here(name, span);
+        let answered = self.answer_here(&key, name, span);
         if let Some(was) = was {
             self.leave(was);
         }
@@ -3430,6 +3431,7 @@ impl Lowering<'_> {
 
     fn answer_here(
         &mut self,
+        key: &str,
         name: &str,
         span: Span,
     ) -> Result<(crate::EffectId, crate::LayoutId, Vec<crate::FuncId>), Unlowered> {
@@ -3490,7 +3492,7 @@ impl Lowering<'_> {
             operations.push(crate::FuncId(self.declared + self.lifted.len() + position));
         }
         self.answered
-            .insert(name.to_string(), (effect, shape, operations.clone()));
+            .insert(key.to_string(), (effect, shape, operations.clone()));
 
         // Every operation the effect declares, in that order, so dispatch
         // can index rather than search. A handler that leaves one out did
