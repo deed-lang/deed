@@ -520,10 +520,10 @@ impl Gen {
         rounded.extend([
             Ins::LocalSet(raw),
             Ins::LocalGet(raw),
+            Ins::I64Const(layout::WORD as i64),
             Ins::LocalGet(raw),
             Ins::I64Const(layout::WORD as i64),
             Ins::I64RemS,
-            Ins::I64Const(layout::WORD as i64),
             Ins::I64Sub,
             Ins::I64Const(layout::WORD as i64),
             Ins::I64RemS,
