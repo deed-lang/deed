@@ -768,12 +768,18 @@ fn an_abandoned_computation_says_it_was_abandoned() {
 /// needs rewriting.
 #[test]
 fn the_two_arms_nothing_can_reach_are_still_there() {
-    let source = std::fs::read_to_string(
+    let source: String = std::fs::read_dir(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join("interp.rs"),
+            .join("interp"),
     )
-    .expect("the interpreter's source should be readable");
+    .expect("the interpreter's source directory should be readable")
+    .filter_map(Result::ok)
+    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "rs"))
+    .map(|entry| {
+        std::fs::read_to_string(entry.path()).expect("the interpreter's source should be readable")
+    })
+    .collect();
 
     for arm in [
         "\"this effect operation\"",
