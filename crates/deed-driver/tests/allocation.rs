@@ -117,6 +117,38 @@ fn folding_a_list_allocates_what_the_answer_is_worth() {
     );
 }
 
+/// A chain of consuming calls carries the same hand-over through.
+///
+/// One function that calls another that pushes is the same fact one edge
+/// further along: the summary says neither retains the list, and the internal
+/// copy forwards its owned parameter to an internal copy of the callee.
+#[test]
+fn a_chain_of_pushes_behind_calls_allocates_what_the_answer_is_worth() {
+    let through = |size: usize| {
+        format!(
+            "module bench
+
+fn added(list: List<Int>, n: Int) -> List<Int> {{ push(list, n) }}
+fn again(list: List<Int>, n: Int) -> List<Int> {{ added(list, n) }}
+
+test \"walked\" {{
+    let source = repeat(0, {size})
+    let built = for n in source with out = [] {{ again(out, n) }}
+    assert length(built) == {size}
+}}
+"
+        )
+    };
+    let written = allocated(&literal(64)).expect("a literal should run")
+        - allocated(&walked(64)).expect("the walk alone should run");
+    let built = allocated(&through(64)).expect("a chained walk should run")
+        - allocated(&walked(64)).expect("the walk alone should run");
+    assert_eq!(
+        built, written,
+        "a chained push allocated {built} bytes for an answer worth {written}"
+    );
+}
+
 /// A walk that does anything else with its accumulator still copies.
 ///
 /// The rule is narrow on purpose, and this is the half of it that would go
@@ -276,20 +308,17 @@ test \"grown\" {{
     allocated_within(&past_the_start(200_000), budget).expect("and one twice as far still runs");
 }
 
-/// The same push, one call away, allocates the answer once per turn again.
+/// The same push, one call away, now allocates what the answer is worth.
 ///
-/// `for` knows its accumulator is unshared, so a walk that pushes onto it
-/// builds one list. It knows that about the walk rather than about `push`, and
-/// a function taking the list and returning it with one more on the end is the
-/// same operation with the walk's knowledge cut off: the callee cannot see that
-/// its caller is finished with the argument, and nothing tells it.
-///
-/// What that costs is measured here rather than argued: the copies come back,
-/// and doubling the length more than doubles them, which a constant per call
-/// would not. See
-/// `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`.
+/// `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`
+/// found this shape copying the answer once per turn because the walk could
+/// not tell `added` that its caller was finished with the list. The
+/// reclamation pass now hands the walk's accumulator over to an internal copy
+/// of `added` whose push writes at the end of the block when it is still the
+/// bump pointer's end, so what is allocated is the answer and nothing else,
+/// exactly as for a direct `push` inside the walk.
 #[test]
-fn the_same_push_behind_a_call_copies_again() {
+fn the_same_push_behind_a_call_allocates_what_the_answer_is_worth() {
     let through = |size: usize| {
         format!(
             "module bench
@@ -309,18 +338,14 @@ test \"walked\" {{
         allocated(&through(size)).expect("a walk through a call should run") - base
     };
 
-    let written = allocated(&literal(64)).expect("a literal should run")
-        - allocated(&walked(64)).expect("the walk alone should run");
-    let near = excess(64);
-    assert!(
-        near > written * 4,
-        "a push behind a call allocated {near} bytes for an answer worth {written}"
-    );
-
-    let far = excess(128);
-    assert!(
-        far > near * 3,
-        "twice the length allocated {far} against {near}, which is not the shape \
-         a fixed cost per call has"
-    );
+    for size in [64, 128] {
+        let written = allocated(&literal(size)).expect("a literal should run")
+            - allocated(&walked(size)).expect("the walk alone should run");
+        let built = excess(size);
+        assert_eq!(
+            built, written,
+            "a push behind a call at length {size} allocated {built} bytes \
+             for an answer worth {written}"
+        );
+    }
 }

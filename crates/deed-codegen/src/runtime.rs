@@ -84,6 +84,9 @@ pub(crate) enum Helper {
     ListElement,
     /// A list with one more element on the end.
     ListExtended,
+    /// The same, written where it stands when the list is still at the
+    /// bump pointer's end, and a copy otherwise.
+    ListReusing,
     /// A list holding the same value a number of times.
     ListFilled,
     /// An empty list with room already reserved for a number of elements.
@@ -120,6 +123,7 @@ impl Helper {
         Helper::LoweredText,
         Helper::ListElement,
         Helper::ListExtended,
+        Helper::ListReusing,
         Helper::ListFilled,
         Helper::ListRoom,
         Helper::ListRoomFrom,
@@ -144,6 +148,7 @@ impl Helper {
             runtime::STR_TO_INT => Helper::TextNumber,
             runtime::LIST_AT => Helper::ListElement,
             runtime::LIST_PUSH => Helper::ListExtended,
+            runtime::LIST_PUSH_REUSING => Helper::ListReusing,
             runtime::LIST_REPEAT => Helper::ListFilled,
             runtime::LIST_ROOM => Helper::ListRoom,
             runtime::LIST_ROOM_FROM => Helper::ListRoomFrom,
@@ -170,6 +175,7 @@ impl Helper {
             Helper::LoweredText => runtime::STR_LOWER,
             Helper::ListElement => runtime::LIST_AT,
             Helper::ListExtended => runtime::LIST_PUSH,
+            Helper::ListReusing => runtime::LIST_PUSH_REUSING,
             Helper::ListFilled => runtime::LIST_REPEAT,
             Helper::ListRoom => runtime::LIST_ROOM,
             Helper::ListRoomFrom => runtime::LIST_ROOM_FROM,
@@ -192,6 +198,7 @@ impl Helper {
             | Helper::PiecesText
             | Helper::ListElement
             | Helper::ListExtended
+            | Helper::ListReusing
             | Helper::ListFilled
             | Helper::ListRoomFrom
             | Helper::ListAppended
@@ -220,6 +227,7 @@ impl Helper {
     pub(crate) fn needs(self) -> &'static [Helper] {
         match self {
             Helper::ListElement => &[Helper::NumberText, Helper::JoinedText],
+            Helper::ListReusing => &[Helper::ListExtended],
             Helper::TextNumber => &[Helper::JoinedText],
             Helper::TextPieces => &[Helper::TextSlice, Helper::TextSearch],
             Helper::TrimmedText => &[Helper::TextSlice],
@@ -244,6 +252,7 @@ impl Helper {
             Helper::LoweredText => cased_text(false),
             Helper::ListElement => list_element(at),
             Helper::ListExtended => list_extended(),
+            Helper::ListReusing => list_reusing(at),
             Helper::ListFilled => list_filled(),
             Helper::ListRoom => list_with_room(),
             Helper::ListRoomFrom => list_with_room_from(),
@@ -1094,6 +1103,79 @@ fn list_extended() -> (Vec<ValType>, Vec<Ins>) {
             ValType::I32,
             ValType::I32,
         ],
+        body,
+    )
+}
+
+/// `push` onto a list the caller handed over as its only reference.
+///
+/// The same answer as [`list_extended`], and the same bytes when the list is
+/// not the last thing allocated. When its end is the bump pointer's end there
+/// is nothing after it to overwrite, so the one new element is written there
+/// and the length word is bumped rather than copying the whole spine. This is
+/// what turns a call to `added(out, n)` inside a walk into one block for the
+/// whole walk, without a capacity word in every list.
+fn list_reusing(at: &Where<'_>) -> (Vec<ValType>, Vec<Ins>) {
+    const XS: u32 = 0;
+    const VALUE: u32 = 1;
+    const AT: u32 = 2;
+    const N: u32 = 3;
+    const END: u32 = 4;
+    const OUT: u32 = 5;
+
+    let mut then = allocate(OUT, |ins| ins.push(Ins::I64Const(layout::WORD as i64)));
+    then.extend([
+        Ins::LocalGet(OUT),
+        Ins::LocalGet(VALUE),
+        Ins::I64Store(0),
+        Ins::LocalGet(AT),
+        Ins::LocalGet(N),
+        Ins::I32Const(1),
+        Ins::I32Add,
+        Ins::I64ExtendI32S,
+        Ins::I64Store(0),
+        Ins::LocalGet(AT),
+        Ins::I64ExtendI32S,
+    ]);
+    let otherwise = vec![
+        Ins::LocalGet(XS),
+        Ins::LocalGet(VALUE),
+        at.call(Helper::ListExtended),
+    ];
+
+    let body = vec![
+        Ins::LocalGet(XS),
+        Ins::I32WrapI64,
+        Ins::LocalSet(AT),
+        Ins::LocalGet(AT),
+        Ins::I64Load(0),
+        Ins::I32WrapI64,
+        Ins::LocalSet(N),
+        Ins::LocalGet(AT),
+        Ins::LocalGet(N),
+        Ins::I32Const(1),
+        Ins::I32Add,
+        Ins::I32Const(layout::WORD as i32),
+        Ins::I32Mul,
+        Ins::I32Add,
+        Ins::LocalSet(END),
+        Ins::LocalGet(END),
+        Ins::I64ExtendI32S,
+        Ins::I32Const(layout::BUMP as i32),
+        Ins::I64Load(0),
+        Ins::I64Eq,
+        Ins::If {
+            result: Some(ValType::I64),
+            then,
+            otherwise,
+        },
+        Ins::Return,
+    ];
+
+    // The caller may hand us any list when it cannot prove uniqueness; the
+    // fallback above still copies, so this never assumes more than it knows.
+    (
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         body,
     )
 }
@@ -2231,6 +2313,7 @@ mod tests {
             Helper::PiecesText,
             Helper::RaisedText,
             Helper::LoweredText,
+            Helper::ListReusing,
         ];
 
         for &helper in &reserving {

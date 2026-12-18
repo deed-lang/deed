@@ -2,10 +2,10 @@
 //!
 //! `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md` names
 //! one missing fact and fixes the order: compute it, be able to print it, and
-//! only then let anything act on it. These tests are the first half. Nothing
-//! reads the answer yet, so a wrong one here costs nothing today and would
-//! cost silent data corruption the moment something does — which is why the
-//! cases below include the ones the analysis must refuse.
+//! then let something act on it. These tests hold the summary itself; the
+//! transformation's own tests are in `deed-driver`'s allocation, agreement and
+//! reuse suites, so a wrong answer here is still held to the value it changes
+//! once it is read.
 
 use deed_diagnostics::SourceMap;
 use deed_mir::FuncId;
@@ -263,6 +263,39 @@ fn what_goes_to_the_host_is_retained() {
     let (program, summaries) = summarise(src);
     let line = use_of(&program, &summaries, "wrote", 1);
     assert!(line.retained, "{line:?}");
+}
+
+/// The handed-over copy is internal, not another export a host sees.
+///
+/// `compile` runs the reclamation pass on a copy and appends the specialised
+/// function, but the module's interface is still the functions the source
+/// declared. The walk in this fixture is a caller, so a copy is made.
+#[test]
+fn a_handed_over_push_is_an_internal_copy_not_an_export() {
+    let src = "module a\n\n\
+        fn added(list: List<Int>, n: Int) -> List<Int> { push(list, n) }\n\n\
+        test \"t\" {\n\
+        \x20 let source = repeat(0, 3)\n\
+        \x20 let built = for n in source with out = [] { added(out, n) }\n\
+        \x20 assert length(built) == 3\n\
+        }\n";
+    let (program, summaries) = summarise(src);
+    assert_eq!(
+        use_of(&program, &summaries, "added", 0).word(),
+        "returns",
+        "reclamation acts on a returns parameter, not only a releases one"
+    );
+    let module = deed_codegen::compile(&program).expect("the fixture should compile");
+    let names: Vec<&str> = module
+        .exports
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(names.contains(&"added"), "{names:?}");
+    assert!(
+        names.iter().all(|name| !name.contains(".reuse")),
+        "internal copies should not be exported: {names:?}"
+    );
 }
 
 /// The printed form is what a person tuning this reads, and the decision

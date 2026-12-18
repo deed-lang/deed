@@ -13,10 +13,12 @@ Built for code that machines write and humans review.
 > either the reference interpreter or a WebAssembly backend. `deed build` writes a core
 > module, and `--component` writes a component when its exported values cross the canonical
 > ABI. Programs get authority from explicit capabilities, with the same host rules in both
-> engines. The largest unfinished technical work is value reclamation and wider component
-> adapters; the largest project risk is simpler and measured: no public repository outside
-> this organization contains known Deed source yet. [ROADMAP.md](ROADMAP.md) keeps that
-> distinction and the commands that measure it.
+> engines. Value reuse lets a compiled walk hand its accumulator to a
+> single-use `push` behind a call; the largest remaining technical work is
+> wider component adapters. The largest project risk is simpler and measured:
+> no public repository outside this organization contains known Deed source yet.
+> [ROADMAP.md](ROADMAP.md) keeps that distinction and the commands that measure
+> it.
 
 ## Getting it
 

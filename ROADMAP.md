@@ -234,12 +234,14 @@ language where nobody can build on anybody produces very few repositories.
 
 Carried here so the roadmap does not pretend they are closed:
 
-- No value reclamation. A compiled program gives nothing back except a handler
-  frame, so total allocation is peak memory. The measured shape of what is left
-  is one fact and it is interprocedural: the same `push` moved into a two-line
-  function allocates the answer once per element again, sixty-five times over at
-  a length of a hundred and twenty-eight. See
-  `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`.
+- A compiled program still gives nothing back except a handler frame, so total
+  allocation is peak memory. The measured interprocedural case is now handled:
+  `crates/deed-mir/src/reclaim.rs` consumes the reuse summary and lets a
+  single-use `push` behind a call write the list in place when it is still at
+  the bump pointer's end. A walk calling a two-line `added` now allocates 520
+  bytes at length 64 instead of 28,000, the same as the written answer. Lists
+  not handed over in that shape still copy, and this does not free anything.
+  See `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`.
 
   The old entry here said `examples/logs.deed` exhausts memory at a 4 GB
   ceiling and named this page as the reason. That was wrong twice over: the
@@ -330,14 +332,16 @@ we did not write and were not asked about.
       file in this repo listing known modules is enough to start and requires no
       registry.
 - [x] Value reclamation, or an honest ceiling in the docs. People stop using a
-      language the first time it dies on their real input. *The second half is
-      done: `how-to/embed-a-compiled-program.md` now says that nothing is given
-      back, what that costs across repeated calls, and that a fresh instance is
-      what returns it. The numbers on the page are produced by
-      `crates/deed-codegen/smoke.mjs` in a real engine on every commit and
-      compared against the page, so it cannot quote a compiler two releases old.
-      Reclamation itself is still open and now has a named next step in
-      `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`.*
+      language the first time it dies on their real input. *Reuse now handles
+      the measured interprocedural push: `crates/deed-mir/src/reclaim.rs` lets
+      a walk's fresh accumulator or a fresh list literal be handed to a
+      single-use `push` behind a call, at 520 bytes for a walk of 64 against
+      28,000 before. The documentation ceiling remains for everything else:
+      `how-to/embed-a-compiled-program.md` says nothing is given back, and
+      `crates/deed-codegen/smoke.mjs` measures the per-call growth and compares
+      it against the page. `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`
+      and `design/decisions/2026-07-31-compiled-memory-reclamation.md` keep the
+      remaining general case honest.*
 - [ ] `deed new --lib` and a worked example of one person's module being used by
       another person's program.
 

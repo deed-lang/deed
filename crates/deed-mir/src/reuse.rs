@@ -11,8 +11,10 @@
 //!   the result.
 //!
 //! A parameter where both answers are no is one whose block a caller holding
-//! the only reference could hand over. That is what the transformation will
-//! read. It is not read yet.
+//! the only reference could hand over. A parameter that is not retained but
+//! whose result may reach it can also be handed over when the caller replaces
+//! its old reference with the result, and an internal copy of the callee can
+//! write a `push` in place. [`crate::reclaim`] consumes both answers.
 //!
 //! ## One-sided on purpose
 //!
@@ -53,8 +55,10 @@ impl ParamUse {
 
     /// The one word for this answer, which is what `--reuse` prints.
     ///
-    /// `releases` is the one the transformation will look for: nothing the
-    /// caller can still see holds the storage once the call returns.
+    /// `releases` and `returns` are the answers reclamation can use: neither
+    /// retains the storage past the call, and the difference is only whether
+    /// the result still reaches it. The caller must also know the argument is
+    /// its only reference, which [`crate::reclaim`] checks at the call site.
     pub fn word(&self) -> &'static str {
         match (self.shared_with_result, self.retained) {
             (false, false) => "releases",
@@ -85,7 +89,9 @@ impl Summary {
 /// Every function's summary, by [`FuncId`].
 ///
 /// Read as a least fixed point over the call graph, so a function that calls
-/// itself converges rather than being refused for being recursive.
+/// itself converges rather than being refused for being recursive. The code
+/// generator's reclamation pass consumes the answer; it does not change what
+/// [`summarise`] itself returns.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Summaries {
     of: Vec<Summary>,
@@ -489,7 +495,12 @@ fn helper_result_reaches(name: &str, at: usize) -> Option<bool> {
         // A fresh spine. The elements copied into it are the argument's, so
         // the answer is yes for a list of boxed things and this does not know
         // the element type: yes is the safe half.
-        runtime::LIST_PUSH | runtime::LIST_ROOM_FROM | runtime::LIST_REPEAT => true,
+        // A copy of a list with one more element on the end, written where
+        // it stands only when it is still at the bump pointer's end.
+        runtime::LIST_PUSH
+        | runtime::LIST_PUSH_REUSING
+        | runtime::LIST_ROOM_FROM
+        | runtime::LIST_REPEAT => true,
 
         // Room for a length, holding nothing yet.
         runtime::LIST_NEW | runtime::LIST_ROOM => false,

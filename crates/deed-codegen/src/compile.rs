@@ -65,7 +65,15 @@ fn val_type(ty: &Ty) -> Option<ValType> {
 }
 
 /// Compiles a whole program, or says what stopped it.
-pub fn compile(program: &Program) -> Result<Module, Unsupported> {
+pub fn compile(input: &Program) -> Result<Module, Unsupported> {
+    // Reclamation rewrites calls that can hand a list over and appends an
+    // internal copy of a `push` function for them. Working on a copy keeps
+    // the lowered program a caller holds as the lowering produced it; the
+    // summaries `deed build --reuse` prints stay the analysis rather than a
+    // report on what the backend later did with it.
+    let mut reclaimed = input.clone();
+    deed_mir::reclaim::reclaim(&mut reclaimed);
+    let program = &reclaimed;
     let mut module = Module::new();
     module.memory_pages = Some(16);
     // Under the name every other toolchain uses, so a host that already knows
@@ -197,7 +205,9 @@ pub fn compile(program: &Program) -> Result<Module, Unsupported> {
             body: body.instructions,
         };
         let func_index = module.add_func(compiled);
-        module.export(function.name.clone(), func_index);
+        if !function.internal {
+            module.export(function.name.clone(), func_index);
+        }
         if !spans.sites.is_empty() {
             module.spans.push(spans);
         }

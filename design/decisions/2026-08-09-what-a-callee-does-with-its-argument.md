@@ -104,10 +104,12 @@ double-checks.
 
 ## What has been built since
 
-The first of the two halves, and only the first. `crates/deed-mir/src/reuse.rs`
-computes the summary this record names and `deed build --reuse` prints it.
-Nothing reads the answer, so no compiled program writes different bytes than it
-did before this landed.
+The fact came first. `crates/deed-mir/src/reuse.rs` computes the summary this
+record names and `deed build --reuse` prints it. The transformation that
+consumes it is `crates/deed-mir/src/reclaim.rs`, called by
+`deed_codegen::compile` on its own copy of the lowered program, so the summary
+a user prints is still the analysis and not a report on what the backend later
+did with it.
 
 The printed word per parameter is one of four:
 
@@ -120,9 +122,9 @@ The printed word per parameter is one of four:
 
 Measured over the nine shipped modules: 389 boxed parameters, of which **329
 are not retained** — 225 `releases` and 104 `returns`. That number is the one
-worth watching, because it is what the transformation will have to work with,
-and an analysis that answered `keeps` everywhere would have satisfied every
-individual case above while buying nothing. It is held as a floor by
+worth watching, because it is what the transformation has to work with, and an
+analysis that answered `keeps` everywhere would have satisfied every individual
+case above while buying nothing. It is held as a floor by
 `crates/deed-driver/tests/reuse.rs`.
 
 What answers `keeps`, and why, is unchanged from the paragraph above: a call
@@ -159,17 +161,59 @@ machinery for different reasons; what neither of them had was the smallest
 change that would show up. It is not a hash map and it is not a collector. It is
 one function of two lines.
 
-Held by `crates/deed-driver/tests/allocation.rs`, which asserts the shape rather
-than the numbers: a push behind a call allocates several times the answer, and
-doubling the length more than doubles that, which a constant per call would not.
-A failure means something started answering the question, and this page should
-be reread.
+Held by `crates/deed-driver/tests/allocation.rs`, which asserts the shape now:
+a push behind a call allocates the same bytes as the written answer, at two
+lengths, while a walk that grows by more than one in a turn still copies. A
+failure means the reuse path stopped running and this page should be reread.
+
+## Update: the transformation consumes the summary
+
+The second half named above is in `crates/deed-mir/src/reclaim.rs`, and
+`deed_codegen::compile` runs it against a copy of the program. Two conditions
+guard a hand-over, both one-sided:
+
+- The callee's parameter must not be retained, and it must occur exactly once
+  in the callee — directly as the first argument of `push`, or in a call that
+  hands it to another parameter with the same property. A function that
+  mentions its list beside the push cannot have its own semantics preserved by
+  writing in place, so it is left alone.
+- The caller must hold the only reference. The pass accepts a fresh list
+  literal, and the accumulator of a walk whose start is a fresh list, whose
+  turn hands the accumulator to one consuming call and whose condition only
+  reads its length (through the language's `length`, not a shadowed name).
+
+For each accepted `(function, parameter)` it appends an internal copy with
+`LIST_PUSH_REUSING` in place of `LIST_PUSH`; internal copies are marked so the
+code generator does not export them. The runtime helper writes in place only
+when the list's last word is still the bump pointer, and otherwise calls the
+ordinary copying push. That needs no capacity word in the list, no layout
+change and no allocator metadata, and the old block is reused when it is the
+most recent allocation — which a walk's accumulator is every turn. The
+existing reserved-room path for a direct `push` in a walk is unchanged.
+
+Measured through `crates/deed-driver/tests/allocation.rs`:
+
+```
+walk over 64, added behind a call   520 bytes, same as the literal answer
+walk over 128, added behind a call  1032 bytes, same as the literal answer
+a walk that pushes twice a turn     still copies (the shape guard remains)
+```
+
+The allocation test that used to assert the quadratic copy now asserts exact
+equality with the written answer for 64 and 128. `agreement.rs` holds the
+semantic side: a push behind a call, a chain of them, a fresh literal argument,
+a list still held after the call, a walk starting from a held list, a function
+mentioning its argument twice, and a walk stopped by `length(out)` all answer
+the same in both engines. Nothing is freed: this reuses a block while it is
+being grown, and still gives nothing back afterwards.
 
 ## Drawbacks (required)
 
-Writing a record for work nobody has started is a way of appearing to have done
-it. The mitigation is the test: the table above is produced by a test that runs
-on every commit, so the claim decays into a failure rather than into prose.
+This record was written before the transformation existed, so its first tests
+could only hold the summary. Now the transformation is held by the allocation
+and agreement suites too: a wrong eligibility decision would show up as a
+different answer or a missing reuse, and the one-sided default still leaves
+functions that could have been handed over copying.
 
 The one-sided default means the analysis will be wrong in the cheap direction
 often, and there will be no signal saying so. A function that could have reused

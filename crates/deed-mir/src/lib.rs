@@ -11,6 +11,7 @@
 //! of them disagreeing is the bug this split rules out.
 
 pub mod lower;
+pub mod reclaim;
 pub mod reuse;
 pub mod shape;
 
@@ -312,6 +313,13 @@ pub struct Function {
     /// The type of every slot, parameters first.
     pub locals: Vec<Ty>,
     pub body: Block,
+    /// Whether this is an internal copy rather than a declaration at the
+    /// source boundary, and so not exported from a compiled module.
+    ///
+    /// The reclamation pass appends specialised copies of functions it can
+    /// hand a parameter to; they are called by index and are not names a
+    /// program wrote or a host asked for.
+    pub internal: bool,
 }
 
 impl Function {
@@ -323,6 +331,7 @@ impl Function {
             params,
             ret,
             body: Block::of(Expr::Unit),
+            internal: false,
         }
     }
 
@@ -622,6 +631,13 @@ pub mod runtime {
     pub const INT_TO_STR: &str = "deed_rt_int_to_str";
     pub const LIST_NEW: &str = "deed_rt_list_new";
     pub const LIST_PUSH: &str = "deed_rt_list_push";
+    /// Push onto a list the caller handed over as its only reference.
+    ///
+    /// The same answer as [`LIST_PUSH`] when the list is still where the bump
+    /// pointer ends, written in place there; a copy otherwise. Safe only
+    /// where the caller can no longer read the old list separately, which is
+    /// what `reuse` summarises and the transformation checks.
+    pub const LIST_PUSH_REUSING: &str = "deed_rt_list_push_reusing";
     pub const LIST_AT: &str = "deed_rt_list_at";
     pub const LIST_LEN: &str = "deed_rt_list_len";
     pub const LIST_REPEAT: &str = "deed_rt_list_repeat";
@@ -661,6 +677,7 @@ pub mod runtime {
         INT_TO_STR,
         LIST_NEW,
         LIST_PUSH,
+        LIST_PUSH_REUSING,
         LIST_AT,
         LIST_LEN,
         LIST_REPEAT,

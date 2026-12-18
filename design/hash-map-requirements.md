@@ -129,7 +129,12 @@ sounds: the same push, moved one line into a two-line function, allocates the
 answer once per element again -- sixty-five times the answer at a length of a
 hundred and twenty-eight.
 `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md` names the
-fact that is missing and says why it is not being guessed at.
+fact that is missing and says why it is not being guessed at. That record's
+transformation now lives in `crates/deed-mir/src/reclaim.rs`: a single-use
+`push` behind a call takes the walk's accumulator or a fresh list without
+copying, at 520 bytes for a walk of 64 against 28,000 before. Other consumers
+of a list still copy, and `std/table`'s `set` is still the walk that rebuilds
+the table rather than a single push.
 
 **Gap 3 is closed.** `hash` is a prelude function, structural, with no trait
 bound, as decided. See
