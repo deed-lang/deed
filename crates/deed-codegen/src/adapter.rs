@@ -507,9 +507,30 @@ impl Gen {
 
     /// Allocates `size` bytes from the module's bump heap, returning both the
     /// `i32` address and its `i64` value.
+    ///
+    /// Every allocation is rounded up to a word. The bump pointer is the
+    /// module's allocator state as well as this wrapper's scratch space, and
+    /// a canonical list of booleans or a return area for a small record can
+    /// have a byte size that is not a multiple of eight; leaving the bump
+    /// pointer unaligned breaks a later `cabi_realloc` call from the host.
     fn alloc_bytes(&mut self, size: Vec<Ins>) -> (u32, u32) {
+        let raw = self.i64_local();
         let addr32 = self.i32_local();
-        self.code.extend(allocate(addr32, |ins| ins.extend(size)));
+        let mut rounded = size;
+        rounded.extend([
+            Ins::LocalSet(raw),
+            Ins::LocalGet(raw),
+            Ins::LocalGet(raw),
+            Ins::I64Const(layout::WORD as i64),
+            Ins::I64RemS,
+            Ins::I64Const(layout::WORD as i64),
+            Ins::I64Sub,
+            Ins::I64Const(layout::WORD as i64),
+            Ins::I64RemS,
+            Ins::I64Add,
+        ]);
+        self.code
+            .extend(allocate(addr32, |ins| ins.extend(rounded)));
         let addr64 = self.i64_local();
         self.code.extend([
             Ins::LocalGet(addr32),
@@ -2278,6 +2299,62 @@ mod tests {
             .expect("the byte load");
         second_byte[at] = Ins::I32Load8U(1);
         assert_eq!(answered(module(), crossing(), args(), second_byte), 0);
+    }
+
+    /// A wrapper's own allocations keep the bump pointer on a word boundary
+    /// even when the canonical buffer is not a whole number of words.
+    ///
+    /// `list<bool>` has a one-byte element stride, so an outer wrapper that
+    /// allocated exactly its byte count would leave the pointer at a
+    /// non-word address and break the next `cabi_realloc` the host makes.
+    #[test]
+    fn wrapper_allocations_leave_the_bump_pointer_word_aligned() {
+        let list = Cross::List(Box::new(Cross::Bool));
+        let params = [list.clone()];
+        let crossing = Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(list),
+        };
+        let mut module = standing_in(
+            vec![ValType::I64],
+            vec![ValType::I64],
+            vec![Ins::LocalGet(0), Ins::Return],
+        );
+        module.data.push((AWAY, vec![1, 0, 1]));
+        adapt(&mut module, &[crossing]).expect("a bool list needs adapters");
+
+        let type_index = module.intern_type(FuncType {
+            params: vec![],
+            results: vec![ValType::I64],
+        });
+        let check = module.add_func(Func {
+            type_index,
+            locals: vec![],
+            body: vec![
+                Ins::I32Const(layout::BUMP as i32),
+                Ins::I64Load(0),
+                Ins::I64Const(layout::WORD as i64),
+                Ins::I64RemS,
+                Ins::Return,
+            ],
+        });
+        module.export("bump_rem", check);
+
+        crate::run::call(
+            &module,
+            "under_test.lift",
+            &[
+                crate::run::Value::I32(AWAY as i32),
+                crate::run::Value::I32(3),
+            ],
+        )
+        .expect("the wrapper should run");
+        assert_eq!(
+            crate::run::call(&module, "bump_rem", &[]),
+            Ok(Some(crate::run::Value::I64(0))),
+            "an allocation of a three-byte canonical buffer still ends on a word"
+        );
     }
 
     /// A choice parameter carries a discriminant then the joined slots of
