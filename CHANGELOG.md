@@ -32,7 +32,17 @@ release notes.
 
 ### Measurements
 
-- None yet.
+- A `push` behind a function call no longer copies the whole list every turn.
+  `crates/deed-mir/src/reclaim.rs` consumes the `deed build --reuse` summaries
+  for a parameter mentioned once in a single `push`, appends an internal copy
+  of that function, and lets the walk's fresh accumulator or a fresh list
+  literal be handed over when the caller holds the only reference. The helper
+  writes in place when the list is still at the bump pointer's end and copies
+  otherwise, so no list layout or capacity field changes. A walk of 64 calling
+  `fn added(list, n) { push(list, n) }` now allocates 520 bytes, the same as
+  the written answer, down from 28,000; a fresh or held argument still answers
+  the same in both engines. See
+  `design/decisions/2026-08-09-what-a-callee-does-with-its-argument.md`.
 
 ## 0.2.13 (2026-08-15)
 

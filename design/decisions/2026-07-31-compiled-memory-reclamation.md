@@ -163,10 +163,29 @@ fixes the order as the fact before the transformation, and says which way the
 analysis is allowed to be wrong. Nothing here changes: reuse takes the copies
 away and still gives nothing back.
 
+## Update: the missing fact now has a consumer
+
+`crates/deed-mir/src/reclaim.rs` consumes the summary for a list parameter the
+callee mentions once, directly as the first argument of `push`. It appends an
+internal copy of the callee whose push calls a helper that writes at the end
+of the list when that end is still the bump pointer's end, and copies
+otherwise. The pass hands a list over only from a fresh literal or from a
+walk accumulator whose start is fresh and whose other mentions are only
+`length`. No layout or allocator metadata changed, and nothing is freed.
+
+The same push moved behind a call now allocates what a written answer does:
+520 bytes for a walk of 64, where it allocated 28,000 before.
+`crates/deed-driver/tests/allocation.rs` asserts equality with the written
+answer at two lengths, while `agreement.rs` holds the answer identical in both
+engines for held arguments, chains, multiple mentions and `while length(out)`.
+What is still deferred is the general case: values not handed over in this
+shape, and freeing anything at all.
+
 ## References
 
 - `crates/deed-codegen/src/layout.rs`
 - `crates/deed-codegen/src/compile.rs`
+- `crates/deed-mir/src/reclaim.rs`
 - `crates/deed-codegen/src/run.rs`
 - `crates/deed-driver/tests/compiled_memory.rs`
 - `crates/deed-driver/tests/allocation.rs`

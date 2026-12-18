@@ -764,6 +764,53 @@ fn programs() -> Vec<Agreed> {
             call: "answer",
             expect: 1563,
         },
+        // A push moved into a function and called from a walk used to copy
+        // the accumulator once per turn. The reclamation pass hands the
+        // accumulator to an internal copy of the callee whose push writes at
+        // the end when it is still the heap's end. These cases keep the
+        // answer identical while the allocation test holds the cost.
+        Agreed {
+            name: "a push behind a call still builds the right list",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn total(xs: List<Int>) -> Int {\n    for n in xs with sum = 0 {\n        sum + n\n    }\n}\n\nfn answer() -> Int {\n    let built = for n in [1, 2, 3] with out = [] {\n        added(out, n)\n    }\n    total(built) * 10 + length(built)\n}\n\ntest \"a push behind a call adds every element\" {\n    assert answer() == 63\n}\n",
+            call: "answer",
+            expect: 63,
+        },
+        Agreed {
+            name: "a push behind a call does not change a list still held",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn answer() -> Int {\n    let original = [1, 2]\n    let built = added(original, 3)\n    length(original) * 10 + length(built)\n}\n\ntest \"a list still held keeps its old length\" {\n    assert answer() == 23\n}\n",
+            call: "answer",
+            expect: 23,
+        },
+        Agreed {
+            name: "a push behind a call on a fresh list keeps every element",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn total(xs: List<Int>) -> Int {\n    for n in xs with sum = 0 {\n        sum + n\n    }\n}\n\nfn answer() -> Int {\n    let built = added([1, 2], 3)\n    total(built) * 10 + length(built)\n}\n\ntest \"a fresh list may be written where it stands\" {\n    assert answer() == 63\n}\n",
+            call: "answer",
+            expect: 63,
+        },
+        Agreed {
+            name: "a walk behind a call that starts from a held list leaves it alone",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn answer() -> Int {\n    let original = [1, 2]\n    let built = for n in [3, 4] with out = original {\n        added(out, n)\n    }\n    length(original) * 100 + length(built)\n}\n\ntest \"a held starting list is still its own list\" {\n    assert answer() == 204\n}\n",
+            call: "answer",
+            expect: 204,
+        },
+        Agreed {
+            name: "a chained push behind calls still builds the right list",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn again(list: List<Int>, n: Int) -> List<Int> {\n    added(list, n)\n}\n\nfn total(xs: List<Int>) -> Int {\n    for n in xs with sum = 0 {\n        sum + n\n    }\n}\n\nfn answer() -> Int {\n    let built = for n in [1, 2, 3] with out = [] {\n        again(out, n)\n    }\n    total(built) * 10 + length(built)\n}\n\ntest \"a chain of consuming calls carries the list through\" {\n    assert answer() == 63\n}\n",
+            call: "answer",
+            expect: 63,
+        },
+        Agreed {
+            name: "a function that mentions its argument twice is not handed over",
+            source: "module a\n\nfn kept(list: List<Int>, n: Int) -> List<Int> {\n    let copy = push(list, n)\n    if length(list) == length(copy) {\n        copy\n    } else {\n        push(copy, 99)\n    }\n}\n\nfn answer() -> Int {\n    let built = for n in [1, 2] with out = [] {\n        kept(out, n)\n    }\n    length(built)\n}\n\ntest \"a second mention keeps the copy path and sees the old length\" {\n    assert answer() == 4\n}\n",
+            call: "answer",
+            expect: 4,
+        },
+        Agreed {
+            name: "a push behind a call stopped by its own length still works",
+            source: "module a\n\nfn added(list: List<Int>, n: Int) -> List<Int> {\n    push(list, n)\n}\n\nfn total(xs: List<Int>) -> Int {\n    for n in xs with sum = 0 {\n        sum + n\n    }\n}\n\nfn answer() -> Int {\n    let built = for n in [1, 2, 3, 4] with out = [] while length(out) < 2 {\n        added(out, n)\n    }\n    total(built) * 10 + length(built)\n}\n\ntest \"a condition reading length sees the growing list\" {\n    assert answer() == 32\n}\n",
+            call: "answer",
+            expect: 32,
+        },
         // A `where` the caller satisfies. The checker proves it where the
         // call is written, so the compiled form has nothing left to check
         // and still answers the same.
