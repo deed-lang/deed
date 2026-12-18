@@ -109,7 +109,7 @@ pub fn flatten(ty: &Ty, layouts: &[Layout]) -> Result<Vec<FlatType>, Unsupported
 
 fn flatten_aggregate(id: LayoutId, layouts: &[Layout]) -> Result<Vec<FlatType>, Unsupported> {
     let layout = &layouts[id.0];
-    if !layout.is_tagged() {
+    if !layout.choice {
         // Record: concatenate flattened fields in declaration order.
         let mut flat = vec![];
         for field in &layout.variants[0].fields {
@@ -215,7 +215,7 @@ fn discriminant_size(variants: usize) -> usize {
 fn size_aggregate(id: LayoutId, layouts: &[Layout]) -> Result<usize, Unsupported> {
     let layout = &layouts[id.0];
     let overall_align = align_aggregate(id, layouts)?;
-    if !layout.is_tagged() {
+    if !layout.choice {
         let mut offset = 0;
         for field in &layout.variants[0].fields {
             offset = align_up(offset, align_of(&field.ty, layouts)?);
@@ -461,7 +461,7 @@ fn lower_aggregate_flat(
     layouts: &[Layout],
     memory: &mut Memory,
 ) -> Result<Vec<FlatArg>, Error> {
-    if layouts[id.0].is_tagged() {
+    if layouts[id.0].choice {
         let Val::Variant {
             discriminant,
             fields,
@@ -632,7 +632,7 @@ fn lower_aggregate_to_memory(
     offset: usize,
 ) -> Result<(), Error> {
     let layout = &layouts[id.0];
-    if layout.is_tagged() {
+    if layout.choice {
         let Val::Variant {
             discriminant,
             fields,
@@ -735,7 +735,7 @@ fn lift_aggregate_flat(
     memory: &Memory,
 ) -> Result<Val, Error> {
     let layout = &layouts[id.0];
-    if !layout.is_tagged() {
+    if !layout.choice {
         // Record: consume flat args for each field in declaration order.
         let field_defs = &layout.variants[0].fields;
         let mut cursor = 0;
@@ -865,7 +865,7 @@ fn lift_aggregate_from_memory(
     offset: usize,
 ) -> Result<Val, Error> {
     let layout = &layouts[id.0];
-    if !layout.is_tagged() {
+    if !layout.choice {
         let field_defs = &layout.variants[0].fields;
         let mut off = offset;
         let mut fields = Vec::with_capacity(field_defs.len());
@@ -1227,6 +1227,36 @@ mod tests {
             circle
         );
         assert_eq!(round_trip_flat(square.clone(), ty, &layouts), square);
+    }
+
+    /// A choice with one case is still a canonical variant: it carries a
+    /// discriminant on the boundary even though the internal MIR layout needs
+    /// no tag word to tell cases apart.
+    #[test]
+    fn a_one_case_choice_is_still_a_canonical_variant() {
+        let layout = choice_layout("Only", vec![("Sole", vec![("number", Ty::Int)])]);
+        let ty = Ty::Aggregate(LayoutId(0));
+        let layouts = vec![layout];
+        assert_eq!(
+            flatten(&ty, &layouts),
+            Ok(vec![FlatType::I32, FlatType::I64])
+        );
+        assert_eq!(size_of(&ty, &layouts), Ok(16));
+        assert_eq!(align_of(&ty, &layouts), Ok(8));
+        let value = Val::Variant {
+            discriminant: 0,
+            fields: vec![Val::Int(9)],
+        };
+        assert_eq!(round_trip_flat(value.clone(), ty.clone(), &layouts), value);
+        assert_eq!(
+            round_trip_memory(value.clone(), ty.clone(), &layouts),
+            value
+        );
+        let memory = Memory::new();
+        assert_eq!(
+            lift(&[FlatArg::I32(1), FlatArg::I64(0)], &ty, &layouts, &memory),
+            Err(Error::InvalidDiscriminant { got: 1, max: 0 })
+        );
     }
 
     // ---- Result ----

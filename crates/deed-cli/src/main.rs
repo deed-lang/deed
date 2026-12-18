@@ -108,17 +108,15 @@ struct CheckedModuleSet {
 /// Every exported function as it appears on the boundary, or why one of them
 /// cannot appear there at all.
 ///
-/// A component's caller passes a string as a pointer and a length into memory
-/// it asked the callee to allocate, and takes one back through a return area.
-/// This backend passes one address in its own layout. The two agree exactly on
-/// the scalars, and `deed_codegen::adapter` is what stands between them for
-/// text.
+/// A component's caller passes strings and lists as a pointer and a length
+/// into memory it asked the callee to allocate, and takes aggregates back
+/// through a canonical return area; this backend passes addresses in its own
+/// layout. `deed_codegen::adapter` is what stands between the two and carries
+/// the recursive description of every crossing value.
 ///
-/// What is left over is everything else: a list, a record, a choice, a
-/// closure, a capability. Those are refused rather than lifted, because a
-/// component that answers wrongly is worse than one that is not written, and
-/// `design/decisions/2026-08-07-a-wit-world-is-not-a-component.md` turned that
-/// down in as many words when the question was whether to emit one early.
+/// What is left over is a closure or a capability, neither of which has a
+/// boundary value type; those are refused rather than lifted, because a
+/// component that answers wrongly is worse than one that is not written.
 type Crossings = Vec<(
     String,
     Vec<deed_codegen::adapter::Cross>,

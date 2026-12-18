@@ -44,9 +44,14 @@ pub const REALLOC: &str = "cabi_realloc";
 
 /// What one exported value looks like on the boundary.
 ///
-/// The first two need no adapter and were the whole of what could be lifted
-/// before. [`Cross::Text`] is the one that does.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A primitive that is already the same value on both sides needs no
+/// adapter. Everything else is either crossed by a canonical ABI shape
+/// (`List`, `Record`, `Variant`) whose fields and elements are converted by
+/// the wrapper, or is `Text`, whose bytes and character count differ between
+/// the two layouts. Names are the WIT names assigned when the interface is
+/// generated, so a record or choice appears in the component under the name
+/// the `.wit` file uses.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Cross {
     /// `bool`. One core `i32`, zero or one, the same value on both sides.
     Bool,
@@ -55,38 +60,39 @@ pub enum Cross {
     /// `string`. Two core `i32`s going in, a pointer to two more coming back,
     /// and UTF-8 bytes in the module's own memory either way.
     Text,
-    /// `list<s64>`. Two core `i32`s going in, a pointer to two more coming
-    /// back, and the elements in the module's own memory either way.
-    ///
-    /// The one aggregate needing no element loop on the way out. A list here
-    /// is a length and then its elements, eight bytes each, and a canonical
-    /// `list<s64>` is those elements with nothing in front of them, so what
-    /// goes back is the list's own address plus one word.
-    Numbers,
+    /// `list<T>`. Two core `i32`s going in, a pointer to two more coming
+    /// back, and elements laid out in canonical memory order.
+    List(Box<Cross>),
+    /// A record with fields in declaration order.
+    Record {
+        name: String,
+        fields: Vec<(String, Cross)>,
+    },
+    /// A choice: an ordered list of cases, each with at most one payload on
+    /// the boundary but any number of Deed fields internally. A case with
+    /// more than one field is written as an auxiliary record named
+    /// `<variant>-<case>` in WIT, the same shape `generate_wit` prints.
+    Variant { name: String, cases: Vec<CaseCross> },
+}
+
+/// One case of a [`Cross::Variant`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CaseCross {
+    pub name: String,
+    pub fields: Vec<(String, Cross)>,
 }
 
 impl Cross {
-    /// The component model's byte for this type, when it has one.
+    /// The component model's byte for a primitive value type.
     ///
-    /// `None` for a type the format writes out in its type section and refers
-    /// to by index afterwards. A value type is one byte for a primitive or an
-    /// index for anything else, and the two cannot be confused: the
-    /// primitives start at `0x73` and an index is written smallest first.
-    pub(crate) fn byte(self) -> Option<u8> {
+    /// `None` for anything with a shape of its own: those are defined types
+    /// in the component type section and referred to by index.
+    pub(crate) fn primitive_byte(&self) -> Option<u8> {
         match self {
             Cross::Bool => Some(0x7f),
             Cross::Signed64 => Some(0x78),
             Cross::Text => Some(0x73),
-            Cross::Numbers => None,
-        }
-    }
-
-    /// What defines this type, for one with no byte of its own.
-    pub(crate) fn definition(self) -> Option<&'static [u8]> {
-        match self {
-            // `70` a list, then what it holds.
-            Cross::Numbers => Some(&[0x70, 0x78]),
-            Cross::Bool | Cross::Signed64 | Cross::Text => None,
+            Cross::List(_) | Cross::Record { .. } | Cross::Variant { .. } => None,
         }
     }
 
@@ -96,18 +102,198 @@ impl Cross {
     /// answer here is `true` is lifted with no options and no wrapper, which
     /// is what keeps the components that worked before byte for byte what
     /// they were.
-    pub fn crosses_unchanged(self) -> bool {
-        !matches!(self, Cross::Text | Cross::Numbers)
+    pub fn crosses_unchanged(&self) -> bool {
+        matches!(self, Cross::Bool | Cross::Signed64)
     }
 
-    /// The core types this one arrives as, in order.
-    fn flat(self) -> &'static [ValType] {
+    /// Whether this type, or anything inside it, is a named record or choice
+    /// that needs a component type definition plus a naming type import.
+    pub(crate) fn contains_named(&self) -> bool {
         match self {
-            Cross::Bool => &[ValType::I32],
-            Cross::Signed64 => &[ValType::I64],
-            Cross::Text | Cross::Numbers => &[ValType::I32, ValType::I32],
+            Cross::Record { .. } | Cross::Variant { .. } => true,
+            Cross::List(elem) => elem.contains_named(),
+            _ => false,
         }
     }
+
+    /// The canonical ABI flat core types a value of this type presents.
+    ///
+    /// A scalar is one core value; strings and lists are a pointer and a
+    /// length; a record concatenates its fields; a variant is an `i32`
+    /// discriminant followed by the element-wise join of every case's payload
+    /// flat types. `i64` wins over `i32` wherever any case needs it.
+    pub(crate) fn flat(&self) -> Vec<ValType> {
+        match self {
+            Cross::Bool => vec![ValType::I32],
+            Cross::Signed64 => vec![ValType::I64],
+            Cross::Text | Cross::List(_) => vec![ValType::I32, ValType::I32],
+            Cross::Record { fields, .. } => {
+                let mut flat = Vec::new();
+                for (_, ty) in fields {
+                    flat.extend(ty.flat());
+                }
+                flat
+            }
+            Cross::Variant { cases, .. } => {
+                let mut flat = vec![ValType::I32];
+                flat.extend(variant_payload_flat(cases));
+                flat
+            }
+        }
+    }
+
+    /// Byte size of this type in canonical component memory.
+    pub(crate) fn canonical_size(&self) -> usize {
+        match self {
+            Cross::Bool => 1,
+            Cross::Signed64 => 8,
+            Cross::Text | Cross::List(_) => 8,
+            Cross::Record { fields, .. } => record_layout(fields).1,
+            Cross::Variant { cases, .. } => variant_layout(cases).size,
+        }
+    }
+
+    /// Byte alignment of this type in canonical component memory.
+    pub(crate) fn canonical_align(&self) -> usize {
+        match self {
+            Cross::Bool => 1,
+            Cross::Signed64 => 8,
+            Cross::Text | Cross::List(_) => 4,
+            Cross::Record { fields, .. } => record_layout(fields).2,
+            Cross::Variant { cases, .. } => variant_layout(cases).max_align.max(1),
+        }
+    }
+
+    /// The stride between consecutive elements in a canonical list.
+    fn element_stride(&self) -> usize {
+        align_up(self.canonical_size(), self.canonical_align().max(1))
+    }
+}
+
+fn internal_val_type(cross: &Cross) -> ValType {
+    if matches!(cross, Cross::Bool) {
+        ValType::I32
+    } else {
+        ValType::I64
+    }
+}
+
+fn align_up(n: usize, a: usize) -> usize {
+    if a <= 1 { n } else { (n + a - 1) & !(a - 1) }
+}
+
+/// The byte width of a canonical variant discriminant: one, two or four.
+fn discriminant_size(cases: usize) -> usize {
+    if cases <= 0x100 {
+        1
+    } else if cases <= 0x1_0000 {
+        2
+    } else {
+        4
+    }
+}
+
+/// Field offsets, aligned byte size and overall alignment of a canonical
+/// record.
+fn record_layout(fields: &[(String, Cross)]) -> (Vec<usize>, usize, usize) {
+    let mut offsets = Vec::with_capacity(fields.len());
+    let mut offset = 0;
+    let mut align = 1;
+    for (_, ty) in fields {
+        let field_align = ty.canonical_align();
+        offset = align_up(offset, field_align);
+        offsets.push(offset);
+        offset += ty.canonical_size();
+        align = align.max(field_align);
+    }
+    (offsets, align_up(offset, align), align)
+}
+
+/// Canonical layout of one variant case's payload.
+///
+/// No fields is no payload; one field is that value; more than one is the
+/// auxiliary record WIT names and lays out as a record. Internal variant
+/// storage still writes the fields inline after the tag, which is why the
+/// conversion keeps the case's field list rather than collapsing it here.
+fn case_layout(fields: &[(String, Cross)]) -> (usize, usize) {
+    match fields {
+        [] => (0, 1),
+        [(_, ty)] => (ty.canonical_size(), ty.canonical_align()),
+        _ => {
+            let (_, size, align) = record_layout(fields);
+            (size, align)
+        }
+    }
+}
+
+fn case_field_offsets(fields: &[(String, Cross)]) -> Vec<usize> {
+    match fields {
+        [] => Vec::new(),
+        [(_, _)] => vec![0],
+        _ => record_layout(fields).0,
+    }
+}
+
+struct VariantLayout {
+    ds: usize,
+    max_align: usize,
+    payload_offset: usize,
+    size: usize,
+}
+
+fn variant_layout(cases: &[CaseCross]) -> VariantLayout {
+    let ds = discriminant_size(cases.len());
+    let max_align = cases
+        .iter()
+        .map(|case| case_layout(&case.fields).1)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let payload_offset = align_up(ds, max_align);
+    let max_payload = cases
+        .iter()
+        .map(|case| case_layout(&case.fields).0)
+        .max()
+        .unwrap_or(0);
+    VariantLayout {
+        ds,
+        max_align,
+        payload_offset,
+        size: align_up(payload_offset + max_payload, max_align),
+    }
+}
+
+/// The joined flat payload types of a variant, after its discriminant.
+fn variant_payload_flat(cases: &[CaseCross]) -> Vec<ValType> {
+    let mut joined: Vec<ValType> = Vec::new();
+    for case in cases {
+        let mut flat = Vec::new();
+        for (_, ty) in &case.fields {
+            flat.extend(ty.flat());
+        }
+        let len = joined.len().max(flat.len());
+        let mut next = Vec::with_capacity(len);
+        for at in 0..len {
+            let widened = matches!(joined.get(at), Some(ValType::I64))
+                || matches!(flat.get(at), Some(ValType::I64));
+            next.push(if widened { ValType::I64 } else { ValType::I32 });
+        }
+        joined = next;
+    }
+    joined
+}
+
+/// Whether a function with these boundary types needs an adapter and the
+/// memory option.
+///
+/// Any value that does not cross unchanged needs one. A function whose
+/// flattened parameters exceed [`MAX_FLAT_PARAMS`] also needs one even when
+/// every type is a scalar, because the canonical ABI then passes a pointer
+/// into memory and the compiled core function expects separate values.
+pub(crate) fn needs_adapter(params: &[Cross], result: Option<&Cross>) -> bool {
+    params.iter().any(|param| !param.crosses_unchanged())
+        || result.is_some_and(|one| !one.crosses_unchanged())
+        || params.iter().map(|param| param.flat().len()).sum::<usize>() > MAX_FLAT_PARAMS
 }
 
 /// One export the adapters have to stand in front of.
@@ -135,10 +321,7 @@ pub struct Added {
 pub fn adapt(module: &mut Module, crossings: &[Crossing<'_>]) -> Option<Added> {
     let needed: Vec<bool> = crossings
         .iter()
-        .map(|one| {
-            one.params.iter().any(|p| !p.crosses_unchanged())
-                || one.result.is_some_and(|r| !r.crosses_unchanged())
-        })
+        .map(|one| needs_adapter(one.params, one.result.as_ref()))
         .collect();
     if !needed.iter().any(|one| *one) {
         return None;
@@ -263,149 +446,788 @@ fn realloc() -> (FuncType, Vec<ValType>, Vec<Ins>) {
     )
 }
 
-/// The wrapper that stands in front of one export.
-///
-/// It is the compiled function's signature with the strings turned inside
-/// out: each one arrives as a pointer and a length and is built into the
-/// layout the module already uses, and a string coming back is written into a
-/// return area as the pointer and the length the caller reads.
-fn wrapper(called: u32, one: &Crossing<'_>) -> (FuncType, Vec<ValType>, Vec<Ins>) {
-    let mut params = Vec::new();
-    // Where each parameter's core values start, by parameter.
-    let mut starts = Vec::new();
-    for cross in one.params {
-        starts.push(params.len() as u32);
-        params.extend_from_slice(cross.flat());
-    }
+/// `MAX_FLAT_PARAMS` from the canonical ABI: above this many flattened core
+/// values the caller passes one `i32` pointer to the canonical memory layout
+/// of all the parameters instead.
+const MAX_FLAT_PARAMS: usize = 16;
 
-    // A local per adapted parameter, for the address of the value built from
-    // it, and then the four every wrapper uses.
-    let adapted = one
-        .params
-        .iter()
-        .filter(|cross| !cross.crosses_unchanged())
-        .count();
-    let base = params.len() as u32;
-    let counter = base + adapted as u32;
-    let characters = counter + 1;
-    let answer = counter + 2;
-    let area = counter + 3;
-    let locals = vec![ValType::I32; adapted + 4];
-
-    let mut body = Vec::new();
-    let mut built = Vec::new();
-    for (at, cross) in one.params.iter().enumerate() {
-        if cross.crosses_unchanged() {
-            continue;
-        }
-        let into = base + built.len() as u32;
-        body.extend(match cross {
-            Cross::Text => lower_text(starts[at], starts[at] + 1, into, counter, characters),
-            _ => lower_numbers(starts[at], starts[at] + 1, into, counter),
-        });
-        built.push(into);
-    }
-
-    let mut next = 0;
-    for (at, cross) in one.params.iter().enumerate() {
-        if cross.crosses_unchanged() {
-            body.push(Ins::LocalGet(starts[at]));
-        } else {
-            body.extend([Ins::LocalGet(built[next]), Ins::I64ExtendI32S]);
-            next += 1;
-        }
-    }
-    body.push(Ins::Call(called));
-
-    let results = match one.result {
-        None => Vec::new(),
-        Some(Cross::Bool) => vec![ValType::I32],
-        Some(Cross::Signed64) => vec![ValType::I64],
-        // Two values do not fit in one core result, so the canonical ABI has
-        // the callee write them somewhere and give back where. Not a choice
-        // this backend makes: a caller reads the answer at that address
-        // whether or not anything here would have preferred a pair.
-        Some(Cross::Text) | Some(Cross::Numbers) => vec![ValType::I32],
-    };
-    // Where the elements start, and where the count is read from, are the
-    // whole difference between handing back text and handing back numbers.
-    // Text keeps two words in front of its bytes and the second is the byte
-    // count; a list keeps one and it is the length.
-    if let Some(carried @ (Cross::Text | Cross::Numbers)) = one.result {
-        let (elements, count) = match carried {
-            Cross::Text => (TEXT, layout::WORD),
-            _ => (layout::WORD, 0),
-        };
-        body.extend([Ins::I32WrapI64, Ins::LocalSet(answer)]);
-        // A word: the return area is a pointer and a length, and both are
-        // four bytes wide on this boundary whatever else here is eight.
-        body.extend(allocate(area, |ins| {
-            ins.push(Ins::I64Const(layout::WORD as i64))
-        }));
-        body.extend([
-            Ins::LocalGet(area),
-            Ins::LocalGet(answer),
-            Ins::I32Const(elements as i32),
-            Ins::I32Add,
-            Ins::I32Store(0),
-            Ins::LocalGet(area),
-            Ins::LocalGet(answer),
-            Ins::I64Load(count),
-            Ins::I32WrapI64,
-            Ins::I32Store(4),
-            Ins::LocalGet(area),
-        ]);
-    }
-    body.push(Ins::Return);
-
-    (FuncType { params, results }, locals, body)
+/// A cursor through the core flat values of one parameter or nested payload.
+struct Cursor<'a> {
+    actual: &'a [ValType],
+    /// Wasm local index of `actual[0]`.
+    base: u32,
+    pos: usize,
 }
 
-/// Builds the list the module uses out of the pointer and length a caller
-/// passed, leaving its address in `into`.
+/// Code generator for one wrapper.
 ///
-/// Element for element rather than byte for byte, because both sides store an
-/// `s64` in eight bytes and the only difference is the length this backend
-/// keeps in front. A caller's elements are already in this module's memory,
-/// because a list arriving here was allocated through `cabi_realloc`.
-fn lower_numbers(pointer: u32, length: u32, into: u32, counter: u32) -> Vec<Ins> {
-    let mut body = allocate(into, |ins| {
-        ins.extend([
-            Ins::LocalGet(length),
+/// Everything is local based: each lifted value lands in a fresh wasm local
+/// before it is stored or passed on. That costs locals but keeps the stack
+/// clean around recursive conversions, and wasm locals are cheap.
+struct Gen {
+    code: Vec<Ins>,
+    params: u32,
+    locals: Vec<ValType>,
+}
+
+impl Gen {
+    fn new(params: u32) -> Self {
+        Gen {
+            code: Vec::new(),
+            params,
+            locals: Vec::new(),
+        }
+    }
+
+    fn local(&mut self, ty: ValType) -> u32 {
+        let at = self.params + self.locals.len() as u32;
+        self.locals.push(ty);
+        at
+    }
+
+    fn i32_local(&mut self) -> u32 {
+        self.local(ValType::I32)
+    }
+
+    fn i64_local(&mut self) -> u32 {
+        self.local(ValType::I64)
+    }
+
+    fn emit(&mut self, ins: Ins) {
+        self.code.push(ins);
+    }
+
+    /// Runs `body` with a fresh instruction buffer and hands back what it
+    /// emitted, keeping locals allocated in the same wrapper.
+    fn nested(&mut self, body: impl FnOnce(&mut Self)) -> Vec<Ins> {
+        let saved = std::mem::take(&mut self.code);
+        body(self);
+        std::mem::replace(&mut self.code, saved)
+    }
+
+    /// Allocates `size` bytes from the module's bump heap, returning both the
+    /// `i32` address and its `i64` value.
+    fn alloc_bytes(&mut self, size: Vec<Ins>) -> (u32, u32) {
+        let addr32 = self.i32_local();
+        self.code.extend(allocate(addr32, |ins| ins.extend(size)));
+        let addr64 = self.i64_local();
+        self.code.extend([
+            Ins::LocalGet(addr32),
+            Ins::I64ExtendI32S,
+            Ins::LocalSet(addr64),
+        ]);
+        (addr32, addr64)
+    }
+
+    fn alloc_const(&mut self, bytes: usize) -> (u32, u32) {
+        self.alloc_bytes(vec![Ins::I64Const(bytes as i64)])
+    }
+
+    fn push_as_i64(&mut self, cross: &Cross, local: u32) {
+        self.emit(Ins::LocalGet(local));
+        if matches!(cross, Cross::Bool) {
+            self.emit(Ins::I64ExtendI32S);
+        }
+    }
+
+    fn store_internal_word(&mut self, block64: u32, word: usize, cross: &Cross, value: u32) {
+        self.emit(Ins::LocalGet(block64));
+        self.emit(Ins::I32WrapI64);
+        self.push_as_i64(cross, value);
+        self.emit(Ins::I64Store((word as u32) * layout::WORD));
+    }
+
+    fn load_internal_word(&mut self, block64: u32, word: usize, cross: &Cross) -> u32 {
+        let out = self.local(internal_val_type(cross));
+        self.emit(Ins::LocalGet(block64));
+        self.emit(Ins::I32WrapI64);
+        self.emit(Ins::I64Load((word as u32) * layout::WORD));
+        if matches!(cross, Cross::Bool) {
+            self.emit(Ins::I32WrapI64);
+        }
+        self.emit(Ins::LocalSet(out));
+        out
+    }
+
+    /// Reads one core flat value from the cursor into a local of `want`,
+    /// narrowing a slot another variant widened.
+    fn read_slot(&mut self, cursor: &mut Cursor<'_>, want: ValType) -> u32 {
+        let actual = cursor.actual[cursor.pos];
+        let out = self.local(want);
+        self.emit(Ins::LocalGet(cursor.base + cursor.pos as u32));
+        match (actual, want) {
+            (ValType::I32, ValType::I64) => self.emit(Ins::I64ExtendI32S),
+            (ValType::I64, ValType::I32) => self.emit(Ins::I32WrapI64),
+            _ => {}
+        }
+        self.emit(Ins::LocalSet(out));
+        cursor.pos += 1;
+        out
+    }
+
+    /// Runs `body` for `counter` from zero while `counter < limit`.
+    fn count_to(&mut self, counter: u32, limit: u32, body: impl FnOnce(&mut Self)) {
+        let mut inner = vec![
+            Ins::LocalGet(counter),
+            Ins::LocalGet(limit),
+            Ins::I32GeS,
+            Ins::BrIf(1),
+        ];
+        inner.extend(self.nested(body));
+        inner.extend([
+            Ins::LocalGet(counter),
+            Ins::I32Const(1),
+            Ins::I32Add,
+            Ins::LocalSet(counter),
+            Ins::Br(0),
+        ]);
+        self.code.extend([
+            Ins::I32Const(0),
+            Ins::LocalSet(counter),
+            Ins::Block {
+                result: None,
+                body: vec![Ins::Loop {
+                    result: None,
+                    body: inner,
+                }],
+            },
+        ]);
+    }
+
+    fn lower_text_locals(&mut self, pointer: u32, length: u32) -> u32 {
+        let into = self.i32_local();
+        let counter = self.i32_local();
+        let characters = self.i32_local();
+        self.code
+            .extend(lower_text(pointer, length, into, counter, characters));
+        let out = self.i64_local();
+        self.code
+            .extend([Ins::LocalGet(into), Ins::I64ExtendI32S, Ins::LocalSet(out)]);
+        out
+    }
+
+    /// Builds the module's internal list from a canonical pointer and count.
+    fn lower_list_locals(&mut self, element: &Cross, pointer: u32, count: u32) -> u32 {
+        let stride = element.element_stride() as i32;
+        let list_size = vec![
+            Ins::LocalGet(count),
             Ins::I64ExtendI32S,
             Ins::I64Const(1),
             Ins::I64Add,
             Ins::I64Const(layout::WORD as i64),
             Ins::I64Mul,
-        ]);
-    });
-    body.extend([
-        Ins::LocalGet(into),
-        Ins::LocalGet(length),
-        Ins::I64ExtendI32S,
-        Ins::I64Store(0),
-    ]);
-    body.extend(count_to(
-        counter,
-        length,
-        vec![
-            Ins::LocalGet(into),
-            Ins::I32Const(layout::WORD as i32),
-            Ins::I32Add,
-            Ins::LocalGet(counter),
-            Ins::I32Const(layout::WORD as i32),
-            Ins::I32Mul,
-            Ins::I32Add,
-            Ins::LocalGet(pointer),
-            Ins::LocalGet(counter),
-            Ins::I32Const(layout::WORD as i32),
-            Ins::I32Mul,
-            Ins::I32Add,
-            Ins::I64Load(0),
+        ];
+        let (list32, list64) = self.alloc_bytes(list_size);
+        self.code.extend([
+            Ins::LocalGet(list32),
+            Ins::LocalGet(count),
+            Ins::I64ExtendI32S,
             Ins::I64Store(0),
-        ],
-    ));
-    body
+        ]);
+        let index = self.i32_local();
+        self.count_to(index, count, |g| {
+            let element_addr = g.i32_local();
+            g.code.extend([
+                Ins::LocalGet(pointer),
+                Ins::LocalGet(index),
+                Ins::I32Const(stride),
+                Ins::I32Mul,
+                Ins::I32Add,
+                Ins::LocalSet(element_addr),
+            ]);
+            let value = g.lift_at(element, element_addr, 0);
+            g.code.extend([
+                Ins::LocalGet(list32),
+                Ins::LocalGet(index),
+                Ins::I32Const(layout::WORD as i32),
+                Ins::I32Mul,
+                Ins::I32Add,
+            ]);
+            g.push_as_i64(element, value);
+            g.emit(Ins::I64Store(layout::WORD));
+        });
+        list64
+    }
+
+    /// Lifts one value from the core flat argument slot cursor.
+    fn lift(&mut self, cross: &Cross, cursor: &mut Cursor<'_>) -> u32 {
+        match cross {
+            Cross::Bool => self.read_slot(cursor, ValType::I32),
+            Cross::Signed64 => self.read_slot(cursor, ValType::I64),
+            Cross::Text => {
+                let pointer = self.read_slot(cursor, ValType::I32);
+                let length = self.read_slot(cursor, ValType::I32);
+                self.lower_text_locals(pointer, length)
+            }
+            Cross::List(element) => {
+                let pointer = self.read_slot(cursor, ValType::I32);
+                let count = self.read_slot(cursor, ValType::I32);
+                self.lower_list_locals(element, pointer, count)
+            }
+            Cross::Record { fields, .. } => {
+                let (_, block64) = self.alloc_const(fields.len() * layout::WORD as usize);
+                for (at, (_, ty)) in fields.iter().enumerate() {
+                    let value = self.lift(ty, cursor);
+                    self.store_internal_word(block64, at, ty, value);
+                }
+                block64
+            }
+            Cross::Variant { cases, .. } => self.lift_variant_flat(cases, cursor),
+        }
+    }
+
+    fn lift_variant_flat(&mut self, cases: &[CaseCross], cursor: &mut Cursor<'_>) -> u32 {
+        let payload_len = variant_payload_flat(cases).len();
+        let start_base = cursor.base;
+        let disc = self.read_slot(cursor, ValType::I32);
+        let payload_start = cursor.pos;
+        let payload_actual: Vec<ValType> = if payload_len == 0 {
+            Vec::new()
+        } else {
+            cursor.actual[payload_start..payload_start + payload_len].to_vec()
+        };
+        let payload_base = start_base + payload_start as u32;
+
+        let tagged = cases.len() > 1;
+        let tag_words = usize::from(tagged);
+        let max_fields = cases
+            .iter()
+            .map(|case| case.fields.len())
+            .max()
+            .unwrap_or(0);
+        let words = (tag_words + max_fields).max(1);
+        let (block32, block64) = self.alloc_const(words * layout::WORD as usize);
+        let _ = block32;
+        if tagged {
+            self.code.extend([
+                Ins::LocalGet(block64),
+                Ins::I32WrapI64,
+                Ins::LocalGet(disc),
+                Ins::I64ExtendI32S,
+                Ins::I64Store(0),
+            ]);
+        }
+        self.validate_discriminant(disc, cases.len());
+
+        let out = self.i64_local();
+        for (case_at, case) in cases.iter().enumerate() {
+            let branch = self.nested(|g| {
+                let mut child = Cursor {
+                    actual: &payload_actual,
+                    base: payload_base,
+                    pos: 0,
+                };
+                for (field_at, (_, ty)) in case.fields.iter().enumerate() {
+                    let value = g.lift(ty, &mut child);
+                    g.store_internal_word(block64, tag_words + field_at, ty, value);
+                }
+                g.code.extend([Ins::LocalGet(block64), Ins::LocalSet(out)]);
+            });
+            self.code.extend([
+                Ins::LocalGet(disc),
+                Ins::I32Const(case_at as i32),
+                Ins::I32Eq,
+                Ins::If {
+                    result: None,
+                    then: branch,
+                    otherwise: Vec::new(),
+                },
+            ]);
+        }
+        cursor.pos = payload_start + payload_len;
+        out
+    }
+
+    fn validate_discriminant(&mut self, disc: u32, cases: usize) {
+        self.code.extend([
+            Ins::LocalGet(disc),
+            Ins::I32Const(0),
+            Ins::I32LtS,
+            Ins::LocalGet(disc),
+            Ins::I32Const(cases as i32),
+            Ins::I32GeS,
+            Ins::I32Or,
+            Ins::If {
+                result: None,
+                then: vec![Ins::Unreachable],
+                otherwise: Vec::new(),
+            },
+        ]);
+    }
+
+    /// Lifts one value from canonical memory at `addr + offset`.
+    fn lift_at(&mut self, cross: &Cross, addr: u32, offset: u32) -> u32 {
+        match cross {
+            Cross::Bool => {
+                let out = self.i32_local();
+                self.code.extend([
+                    Ins::LocalGet(addr),
+                    Ins::I32Load8U(offset),
+                    Ins::LocalSet(out),
+                ]);
+                out
+            }
+            Cross::Signed64 => {
+                let out = self.i64_local();
+                self.code.extend([
+                    Ins::LocalGet(addr),
+                    Ins::I64Load(offset),
+                    Ins::LocalSet(out),
+                ]);
+                out
+            }
+            Cross::Text => {
+                let pointer = self.i32_local();
+                let length = self.i32_local();
+                self.code.extend([
+                    Ins::LocalGet(addr),
+                    Ins::I32Load(offset),
+                    Ins::LocalSet(pointer),
+                    Ins::LocalGet(addr),
+                    Ins::I32Load(offset + 4),
+                    Ins::LocalSet(length),
+                ]);
+                self.lower_text_locals(pointer, length)
+            }
+            Cross::List(element) => {
+                let pointer = self.i32_local();
+                let count = self.i32_local();
+                self.code.extend([
+                    Ins::LocalGet(addr),
+                    Ins::I32Load(offset),
+                    Ins::LocalSet(pointer),
+                    Ins::LocalGet(addr),
+                    Ins::I32Load(offset + 4),
+                    Ins::LocalSet(count),
+                ]);
+                self.lower_list_locals(element, pointer, count)
+            }
+            Cross::Record { fields, .. } => {
+                let (_, block64) = self.alloc_const(fields.len() * layout::WORD as usize);
+                let (offsets, _, _) = record_layout(fields);
+                for (at, ((_, ty), field_offset)) in fields.iter().zip(offsets).enumerate() {
+                    let value = self.lift_at(ty, addr, offset + field_offset as u32);
+                    self.store_internal_word(block64, at, ty, value);
+                }
+                block64
+            }
+            Cross::Variant { cases, .. } => self.lift_variant_at(cases, addr, offset),
+        }
+    }
+
+    fn read_discriminant_memory(&mut self, addr: u32, offset: u32, cases: usize) -> u32 {
+        let out = self.i32_local();
+        match discriminant_size(cases) {
+            1 => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::I32Load8U(offset),
+                Ins::LocalSet(out),
+            ]),
+            2 => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::I32Load8U(offset),
+                Ins::LocalGet(addr),
+                Ins::I32Load8U(offset + 1),
+                Ins::I32Const(256),
+                Ins::I32Mul,
+                Ins::I32Add,
+                Ins::LocalSet(out),
+            ]),
+            _ => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::I32Load(offset),
+                Ins::LocalSet(out),
+            ]),
+        }
+        out
+    }
+
+    fn lift_variant_at(&mut self, cases: &[CaseCross], addr: u32, offset: u32) -> u32 {
+        let layout = variant_layout(cases);
+        let disc = self.read_discriminant_memory(addr, offset, cases.len());
+        self.validate_discriminant(disc, cases.len());
+        let tagged = cases.len() > 1;
+        let tag_words = usize::from(tagged);
+        let max_fields = cases
+            .iter()
+            .map(|case| case.fields.len())
+            .max()
+            .unwrap_or(0);
+        let words = (tag_words + max_fields).max(1);
+        let (_, block64) = self.alloc_const(words * layout::WORD as usize);
+        if tagged {
+            self.code.extend([
+                Ins::LocalGet(block64),
+                Ins::I32WrapI64,
+                Ins::LocalGet(disc),
+                Ins::I64ExtendI32S,
+                Ins::I64Store(0),
+            ]);
+        }
+        let out = self.i64_local();
+        for (case_at, case) in cases.iter().enumerate() {
+            let branch = self.nested(|g| {
+                let offsets = case_field_offsets(&case.fields);
+                for (field_at, ((_, ty), field_offset)) in
+                    case.fields.iter().zip(offsets).enumerate()
+                {
+                    let value = g.lift_at(
+                        ty,
+                        addr,
+                        offset + layout.payload_offset as u32 + field_offset as u32,
+                    );
+                    g.store_internal_word(block64, tag_words + field_at, ty, value);
+                }
+                g.code.extend([Ins::LocalGet(block64), Ins::LocalSet(out)]);
+            });
+            self.code.extend([
+                Ins::LocalGet(disc),
+                Ins::I32Const(case_at as i32),
+                Ins::I32Eq,
+                Ins::If {
+                    result: None,
+                    then: branch,
+                    otherwise: Vec::new(),
+                },
+            ]);
+        }
+        out
+    }
+
+    fn load_list_element(&mut self, list64: u32, index: u32, element: &Cross) -> u32 {
+        let out = self.local(internal_val_type(element));
+        self.code.extend([
+            Ins::LocalGet(list64),
+            Ins::I32WrapI64,
+            Ins::LocalGet(index),
+            Ins::I32Const(layout::WORD as i32),
+            Ins::I32Mul,
+            Ins::I32Add,
+            Ins::I64Load(layout::WORD),
+        ]);
+        if matches!(element, Cross::Bool) {
+            self.emit(Ins::I32WrapI64);
+        }
+        self.emit(Ins::LocalSet(out));
+        out
+    }
+
+    fn load_internal_tag(&mut self, block64: u32) -> u32 {
+        let tag = self.i32_local();
+        self.code.extend([
+            Ins::LocalGet(block64),
+            Ins::I32WrapI64,
+            Ins::I64Load(0),
+            Ins::I32WrapI64,
+            Ins::LocalSet(tag),
+        ]);
+        tag
+    }
+
+    /// Writes an internal value into canonical component memory at
+    /// `addr + offset`.
+    fn store_at(&mut self, cross: &Cross, value: u32, addr: u32, offset: u32) {
+        match cross {
+            Cross::Bool => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::LocalGet(value),
+                Ins::I32Store8(offset),
+            ]),
+            Cross::Signed64 => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::LocalGet(value),
+                Ins::I64Store(offset),
+            ]),
+            Cross::Text => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::LocalGet(value),
+                Ins::I32WrapI64,
+                Ins::I32Const(TEXT as i32),
+                Ins::I32Add,
+                Ins::I32Store(offset),
+                Ins::LocalGet(addr),
+                Ins::LocalGet(value),
+                Ins::I32WrapI64,
+                Ins::I64Load(layout::WORD),
+                Ins::I32WrapI64,
+                Ins::I32Store(offset + 4),
+            ]),
+            Cross::List(element) => {
+                let count = self.i32_local();
+                self.code.extend([
+                    Ins::LocalGet(value),
+                    Ins::I32WrapI64,
+                    Ins::I64Load(0),
+                    Ins::I32WrapI64,
+                    Ins::LocalSet(count),
+                ]);
+                if matches!(**element, Cross::Signed64) {
+                    // The internal list's elements already have the canonical
+                    // eight-byte layout, so the boundary can point straight at
+                    // them instead of copying the spine.
+                    self.code.extend([
+                        Ins::LocalGet(addr),
+                        Ins::LocalGet(value),
+                        Ins::I32WrapI64,
+                        Ins::I32Const(layout::WORD as i32),
+                        Ins::I32Add,
+                        Ins::I32Store(offset),
+                        Ins::LocalGet(addr),
+                        Ins::LocalGet(count),
+                        Ins::I32Store(offset + 4),
+                    ]);
+                } else {
+                    let stride = element.element_stride() as i32;
+                    let (buffer, _) = self.alloc_bytes(vec![
+                        Ins::LocalGet(count),
+                        Ins::I64ExtendI32S,
+                        Ins::I64Const(i64::from(stride)),
+                        Ins::I64Mul,
+                    ]);
+                    self.code.extend([
+                        Ins::LocalGet(addr),
+                        Ins::LocalGet(buffer),
+                        Ins::I32Store(offset),
+                        Ins::LocalGet(addr),
+                        Ins::LocalGet(count),
+                        Ins::I32Store(offset + 4),
+                    ]);
+                    let index = self.i32_local();
+                    self.count_to(index, count, |g| {
+                        let element_addr = g.i32_local();
+                        g.code.extend([
+                            Ins::LocalGet(buffer),
+                            Ins::LocalGet(index),
+                            Ins::I32Const(stride),
+                            Ins::I32Mul,
+                            Ins::I32Add,
+                            Ins::LocalSet(element_addr),
+                        ]);
+                        let item = g.load_list_element(value, index, element);
+                        g.store_at(element, item, element_addr, 0);
+                    });
+                }
+            }
+            Cross::Record { fields, .. } => {
+                let (offsets, _, _) = record_layout(fields);
+                for (at, ((_, ty), field_offset)) in fields.iter().zip(offsets).enumerate() {
+                    let item = self.load_internal_word(value, at, ty);
+                    self.store_at(ty, item, addr, offset + field_offset as u32);
+                }
+            }
+            Cross::Variant { cases, .. } => self.store_variant_at(cases, value, addr, offset),
+        }
+    }
+
+    fn store_discriminant_memory(&mut self, disc: u32, addr: u32, offset: u32, ds: usize) {
+        match ds {
+            1 => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::LocalGet(disc),
+                Ins::I32Store8(offset),
+            ]),
+            2 => {
+                self.code.extend([
+                    Ins::LocalGet(addr),
+                    Ins::LocalGet(disc),
+                    Ins::I64ExtendI32S,
+                    Ins::I64Const(256),
+                    Ins::I64RemS,
+                    Ins::I32WrapI64,
+                    Ins::I32Store8(offset),
+                    Ins::LocalGet(addr),
+                    Ins::LocalGet(disc),
+                    Ins::I64ExtendI32S,
+                    Ins::I64Const(256),
+                    Ins::I64DivS,
+                    Ins::I32WrapI64,
+                    Ins::I32Store8(offset + 1),
+                ]);
+            }
+            _ => self.code.extend([
+                Ins::LocalGet(addr),
+                Ins::LocalGet(disc),
+                Ins::I32Store(offset),
+            ]),
+        }
+    }
+
+    fn store_variant_at(&mut self, cases: &[CaseCross], value: u32, addr: u32, offset: u32) {
+        let layout = variant_layout(cases);
+        let tagged = cases.len() > 1;
+        let tag_words = usize::from(tagged);
+        let disc = if tagged {
+            self.load_internal_tag(value)
+        } else {
+            let disc = self.i32_local();
+            self.code.extend([Ins::I32Const(0), Ins::LocalSet(disc)]);
+            disc
+        };
+        self.store_discriminant_memory(disc, addr, offset, layout.ds);
+        if cases.len() == 1 {
+            let case = &cases[0];
+            let offsets = case_field_offsets(&case.fields);
+            for (at, ((_, ty), field_offset)) in case.fields.iter().zip(offsets).enumerate() {
+                let item = self.load_internal_word(value, tag_words + at, ty);
+                self.store_at(
+                    ty,
+                    item,
+                    addr,
+                    offset + layout.payload_offset as u32 + field_offset as u32,
+                );
+            }
+        } else {
+            for (case_at, case) in cases.iter().enumerate() {
+                let offsets = case_field_offsets(&case.fields);
+                let branch = self.nested(|g| {
+                    for (at, ((_, ty), field_offset)) in
+                        case.fields.iter().zip(offsets.iter().copied()).enumerate()
+                    {
+                        let item = g.load_internal_word(value, tag_words + at, ty);
+                        g.store_at(
+                            ty,
+                            item,
+                            addr,
+                            offset + layout.payload_offset as u32 + field_offset as u32,
+                        );
+                    }
+                });
+                self.code.extend([
+                    Ins::LocalGet(disc),
+                    Ins::I32Const(case_at as i32),
+                    Ins::I32Eq,
+                    Ins::If {
+                        result: None,
+                        then: branch,
+                        otherwise: Vec::new(),
+                    },
+                ]);
+            }
+        }
+    }
+
+    /// Lowers an internal value whose canonical flat representation is one
+    /// core value, returning the local holding that value.
+    fn lower_single(&mut self, cross: &Cross, value: u32) -> u32 {
+        match cross {
+            Cross::Bool | Cross::Signed64 => value,
+            Cross::Record { fields, .. } => {
+                for (at, (_, ty)) in fields.iter().enumerate() {
+                    if !ty.flat().is_empty() {
+                        let field = self.load_internal_word(value, at, ty);
+                        return self.lower_single(ty, field);
+                    }
+                }
+                unreachable!("a record with one flat value has a field carrying it")
+            }
+            Cross::Variant { cases, .. } => {
+                if cases.len() > 1 {
+                    self.load_internal_tag(value)
+                } else {
+                    let disc = self.i32_local();
+                    self.code.extend([Ins::I32Const(0), Ins::LocalSet(disc)]);
+                    disc
+                }
+            }
+            Cross::Text | Cross::List(_) => {
+                unreachable!("text and lists have two flat values")
+            }
+        }
+    }
+}
+
+/// The wrapper that stands in front of one export.
+///
+/// It takes the core signature the canonical ABI derives for the component
+/// function: flattened parameters (or one pointer to their canonical memory
+/// layout when they exceed [`MAX_FLAT_PARAMS`]), lifts each into the module's
+/// own representation, calls the compiled export, and lowers the answer back
+/// into a single flat result or a canonical memory return area.
+fn wrapper(called: u32, one: &Crossing<'_>) -> (FuncType, Vec<ValType>, Vec<Ins>) {
+    let mut flattened_params = Vec::new();
+    let mut param_flats = Vec::new();
+    for param in one.params {
+        let flat = param.flat();
+        param_flats.push(flat.clone());
+        flattened_params.extend(flat);
+    }
+    let spilled = flattened_params.len() > MAX_FLAT_PARAMS;
+    let core_params = if spilled {
+        vec![ValType::I32]
+    } else {
+        flattened_params.clone()
+    };
+    let mut build = Gen::new(core_params.len() as u32);
+    let mut internal_params = Vec::new();
+    if spilled {
+        // The pointer is the wrapper's only core parameter (local 0). Each
+        // parameter sits in it aligned like a field of the canonical record
+        // the canonical ABI lowers a long parameter list into.
+        let mut offset = 0usize;
+        for param in one.params {
+            offset = align_up(offset, param.canonical_align());
+            let local = build.lift_at(param, 0, offset as u32);
+            internal_params.push(local);
+            offset += param.canonical_size();
+        }
+    } else {
+        let mut at = 0usize;
+        for (index, param) in one.params.iter().enumerate() {
+            let len = param_flats[index].len();
+            let mut cursor = Cursor {
+                actual: &flattened_params[at..at + len],
+                base: at as u32,
+                pos: 0,
+            };
+            let local = build.lift(param, &mut cursor);
+            debug_assert_eq!(
+                cursor.pos, len,
+                "a lifted parameter consumes its flat slots"
+            );
+            internal_params.push(local);
+            at += len;
+        }
+    }
+    for local in &internal_params {
+        build.emit(Ins::LocalGet(*local));
+    }
+    build.emit(Ins::Call(called));
+
+    if let Some(result) = one.result.as_ref() {
+        let answer = build.local(internal_val_type(result));
+        build.emit(Ins::LocalSet(answer));
+        let flat = result.flat();
+        if flat.len() == 1 {
+            let single = build.lower_single(result, answer);
+            build.emit(Ins::LocalGet(single));
+        } else if flat.len() > 1 {
+            let size = result.canonical_size();
+            let (area, _) = build.alloc_const(size);
+            build.store_at(result, answer, area, 0);
+            build.emit(Ins::LocalGet(area));
+        }
+    }
+    build.emit(Ins::Return);
+
+    let core_results = match one.result.as_ref() {
+        None => Vec::new(),
+        Some(result) => {
+            let flat = result.flat();
+            match flat.len() {
+                0 => Vec::new(),
+                1 => vec![flat[0]],
+                _ => vec![ValType::I32],
+            }
+        }
+    };
+    (
+        FuncType {
+            params: core_params,
+            results: core_results,
+        },
+        build.locals,
+        build.code,
+    )
 }
 
 /// Builds the value the module uses out of the pointer and length a caller
@@ -563,13 +1385,12 @@ mod tests {
                 &[Crossing {
                     name: "greet",
                     params: &params,
-                    result,
+                    result: result.clone(),
                 }],
             );
-            assert!(
-                added.is_some_and(|added| added.wrappers == vec![Some("greet.lift".to_string())]),
-                "{params:?} -> {result:?}"
-            );
+            let changed =
+                added.is_some_and(|added| added.wrappers == vec![Some("greet.lift".to_string())]);
+            assert!(changed, "{params:?} -> {result:?}");
         }
     }
 
@@ -657,31 +1478,49 @@ mod tests {
         assert_eq!(signature.results, vec![ValType::I32]);
     }
 
-    /// The bytes the format gives the primitives, and the shape it gives the
-    /// one that has none. Swapping them is a component that lies about what
-    /// it takes.
+    /// The bytes the format gives the primitives, and that an aggregate or
+    /// list has no primitive byte of its own. Swapping them is a component
+    /// that lies about what it takes.
     #[test]
     fn the_crossings_are_the_bytes_and_shapes_the_format_gives_them() {
-        assert_eq!(Cross::Bool.byte(), Some(0x7f));
-        assert_eq!(Cross::Signed64.byte(), Some(0x78));
-        assert_eq!(Cross::Text.byte(), Some(0x73));
+        assert_eq!(Cross::Bool.primitive_byte(), Some(0x7f));
+        assert_eq!(Cross::Signed64.primitive_byte(), Some(0x78));
+        assert_eq!(Cross::Text.primitive_byte(), Some(0x73));
 
-        // A list is written out and referred to by index, so it has no byte
-        // of its own: `70` a list, `78` the `s64` in it.
-        assert_eq!(Cross::Numbers.byte(), None);
-        assert_eq!(Cross::Numbers.definition(), Some(&[0x70, 0x78][..]));
-        for primitive in [Cross::Bool, Cross::Signed64, Cross::Text] {
-            assert_eq!(primitive.definition(), None, "{primitive:?}");
-        }
+        let numbers = Cross::List(Box::new(Cross::Signed64));
+        assert_eq!(numbers.primitive_byte(), None);
+        assert!(!numbers.crosses_unchanged());
+        let record = Cross::Record {
+            name: "point".to_string(),
+            fields: vec![("x".to_string(), Cross::Signed64)],
+        };
+        assert_eq!(record.primitive_byte(), None);
+        assert!(record.contains_named());
+        assert!(!record.crosses_unchanged());
+        let variant = Cross::Variant {
+            name: "shape".to_string(),
+            cases: vec![CaseCross {
+                name: "dot".to_string(),
+                fields: Vec::new(),
+            }],
+        };
+        assert_eq!(variant.primitive_byte(), None);
+        assert!(variant.contains_named());
     }
 
     /// Which of them needs standing in front of, which is the question the
     /// whole module turns on.
     #[test]
-    fn only_text_needs_an_adapter() {
+    fn only_the_scalars_cross_unchanged() {
         assert!(Cross::Bool.crosses_unchanged());
         assert!(Cross::Signed64.crosses_unchanged());
         assert!(!Cross::Text.crosses_unchanged());
+        assert!(!Cross::List(Box::new(Cross::Bool)).crosses_unchanged());
+        let record = Cross::Record {
+            name: "point".to_string(),
+            fields: vec![("x".to_string(), Cross::Signed64)],
+        };
+        assert!(!record.crosses_unchanged());
     }
 
     /// The allocator grows the memory. A `cabi_realloc` that moved the bump
@@ -1141,9 +1980,11 @@ mod tests {
     /// One list parameter and a number back, so the answer can be anything
     /// the wrapper built.
     fn one_list() -> Crossing<'static> {
+        static PARAMS: std::sync::OnceLock<Vec<Cross>> = std::sync::OnceLock::new();
+        let params = PARAMS.get_or_init(|| vec![Cross::List(Box::new(Cross::Signed64))]);
         Crossing {
             name: "under_test",
-            params: &[Cross::Numbers],
+            params,
             result: Some(Cross::Signed64),
         }
     }
@@ -1218,7 +2059,7 @@ mod tests {
         let giving = || Crossing {
             name: "under_test",
             params: &[],
-            result: Some(Cross::Numbers),
+            result: Some(Cross::List(Box::new(Cross::Signed64))),
         };
 
         // The count, read out of the second half of the return area.
@@ -1263,6 +2104,295 @@ mod tests {
                 vec![Ins::I32Load(4), Ins::I64ExtendI32S]
             ),
             0
+        );
+    }
+
+    /// Boundary record fields are lifted into the module's eight-byte-per-
+    /// field record layout before the compiled function is called.
+    #[test]
+    fn a_record_parameter_lands_in_the_modules_own_layout() {
+        let record = Cross::Record {
+            name: "point".to_string(),
+            fields: vec![
+                ("x".to_string(), Cross::Signed64),
+                ("y".to_string(), Cross::Bool),
+            ],
+        };
+        let params = [record];
+        let crossing = || Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(Cross::Signed64),
+        };
+        let module = || {
+            standing_in(
+                vec![ValType::I64],
+                vec![ValType::I64],
+                vec![
+                    Ins::LocalGet(0),
+                    Ins::I32WrapI64,
+                    Ins::I64Load(0),
+                    Ins::I64Const(10),
+                    Ins::I64Mul,
+                    Ins::LocalGet(0),
+                    Ins::I32WrapI64,
+                    Ins::I64Load(8),
+                    Ins::I64Add,
+                    Ins::Return,
+                ],
+            )
+        };
+
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                vec![Ins::I64Const(7), Ins::I32Const(1)],
+                Vec::new()
+            ),
+            71
+        );
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                vec![Ins::I64Const(7), Ins::I32Const(0)],
+                Vec::new()
+            ),
+            70
+        );
+    }
+
+    /// A record returned by the module is written into the return area in the
+    /// canonical ABI's aligned layout, not the module's flat word layout.
+    #[test]
+    fn a_record_result_comes_back_in_canonical_memory() {
+        let record = Cross::Record {
+            name: "point".to_string(),
+            fields: vec![
+                ("x".to_string(), Cross::Signed64),
+                ("y".to_string(), Cross::Bool),
+            ],
+        };
+        let params: [Cross; 0] = [];
+        let crossing = || Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(record.clone()),
+        };
+        let module = || {
+            standing_in(
+                vec![],
+                vec![ValType::I64],
+                vec![
+                    Ins::I32Const(AWAY as i32),
+                    Ins::I64Const(7),
+                    Ins::I64Store(0),
+                    Ins::I32Const(AWAY as i32 + 8),
+                    Ins::I64Const(1),
+                    Ins::I64Store(0),
+                    Ins::I64Const(i64::from(AWAY)),
+                    Ins::Return,
+                ],
+            )
+        };
+
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                Vec::new(),
+                vec![Ins::LocalSet(0), Ins::LocalGet(0), Ins::I64Load(0)]
+            ),
+            7
+        );
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                Vec::new(),
+                vec![
+                    Ins::LocalSet(0),
+                    Ins::LocalGet(0),
+                    Ins::I32Load8U(8),
+                    Ins::I64ExtendI32S
+                ]
+            ),
+            1
+        );
+    }
+
+    /// Bool list elements are one canonical byte each and eight bytes in the
+    /// module, so the wrapper packs them going out and widens them coming in.
+    #[test]
+    fn a_list_of_bools_round_trips_between_one_byte_and_one_word() {
+        let list = Cross::List(Box::new(Cross::Bool));
+        let params = [list.clone()];
+        let crossing = || Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(list.clone()),
+        };
+        let module = || {
+            let mut module = standing_in(
+                vec![ValType::I64],
+                vec![ValType::I64],
+                vec![Ins::LocalGet(0), Ins::Return],
+            );
+            module.data.push((AWAY, vec![1, 0, 1]));
+            module
+        };
+        let args = || vec![Ins::I32Const(AWAY as i32), Ins::I32Const(3)];
+
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                args(),
+                vec![
+                    Ins::LocalSet(0),
+                    Ins::LocalGet(0),
+                    Ins::I32Load(4),
+                    Ins::I64ExtendI32S
+                ]
+            ),
+            3
+        );
+        let first_byte = vec![
+            Ins::LocalSet(0),
+            Ins::LocalGet(0),
+            Ins::I32Load(0),
+            Ins::LocalSet(0),
+            Ins::LocalGet(0),
+            Ins::I32Load8U(0),
+            Ins::I64ExtendI32S,
+        ];
+        assert_eq!(
+            answered(module(), crossing(), args(), first_byte.clone()),
+            1
+        );
+        let mut second_byte = first_byte;
+        let at = second_byte
+            .iter()
+            .position(|one| matches!(one, Ins::I32Load8U(_)))
+            .expect("the byte load");
+        second_byte[at] = Ins::I32Load8U(1);
+        assert_eq!(answered(module(), crossing(), args(), second_byte), 0);
+    }
+
+    /// A choice parameter carries a discriminant then the joined slots of
+    /// every case; the wrapper picks the case and writes its fields inline.
+    #[test]
+    fn a_choice_parameter_is_unpacked_into_the_modules_tagged_layout() {
+        let shape = Cross::Variant {
+            name: "shape".to_string(),
+            cases: vec![
+                CaseCross {
+                    name: "dot".to_string(),
+                    fields: Vec::new(),
+                },
+                CaseCross {
+                    name: "circle".to_string(),
+                    fields: vec![("radius".to_string(), Cross::Signed64)],
+                },
+            ],
+        };
+        let params = [shape];
+        let crossing = || Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(Cross::Signed64),
+        };
+        let module = || {
+            standing_in(
+                vec![ValType::I64],
+                vec![ValType::I64],
+                vec![
+                    Ins::LocalGet(0),
+                    Ins::I32WrapI64,
+                    Ins::I64Load(0),
+                    Ins::I64Const(100),
+                    Ins::I64Mul,
+                    Ins::LocalGet(0),
+                    Ins::I32WrapI64,
+                    Ins::I64Load(8),
+                    Ins::I64Add,
+                    Ins::Return,
+                ],
+            )
+        };
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                vec![Ins::I32Const(1), Ins::I64Const(5)],
+                Vec::new()
+            ),
+            105
+        );
+    }
+
+    /// A choice result is written as a discriminant byte followed by the
+    /// selected case's payload at the canonical alignment.
+    #[test]
+    fn a_choice_result_comes_back_in_canonical_memory() {
+        let shape = Cross::Variant {
+            name: "shape".to_string(),
+            cases: vec![
+                CaseCross {
+                    name: "dot".to_string(),
+                    fields: Vec::new(),
+                },
+                CaseCross {
+                    name: "circle".to_string(),
+                    fields: vec![("radius".to_string(), Cross::Signed64)],
+                },
+            ],
+        };
+        let params: [Cross; 0] = [];
+        let crossing = || Crossing {
+            name: "under_test",
+            params: &params,
+            result: Some(shape.clone()),
+        };
+        let module = || {
+            standing_in(
+                vec![],
+                vec![ValType::I64],
+                vec![
+                    Ins::I32Const(AWAY as i32),
+                    Ins::I64Const(1),
+                    Ins::I64Store(0),
+                    Ins::I32Const(AWAY as i32 + 8),
+                    Ins::I64Const(6),
+                    Ins::I64Store(0),
+                    Ins::I64Const(i64::from(AWAY)),
+                    Ins::Return,
+                ],
+            )
+        };
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                Vec::new(),
+                vec![
+                    Ins::LocalSet(0),
+                    Ins::LocalGet(0),
+                    Ins::I32Load8U(0),
+                    Ins::I64ExtendI32S
+                ]
+            ),
+            1
+        );
+        assert_eq!(
+            answered(
+                module(),
+                crossing(),
+                Vec::new(),
+                vec![Ins::LocalSet(0), Ins::LocalGet(0), Ins::I64Load(8)]
+            ),
+            6
         );
     }
 }
