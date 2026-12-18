@@ -24,11 +24,13 @@ release notes.
   wrapper appended in the module inside the component; `cabi_realloc` is
   exported for memory the boundary shares, and records and choices are named
   types in the component and its `.wit`. A `list<bool>` converts one canonical
-  byte per element to this backend's eight-byte slot and back. Capabilities and
-  closures still have no boundary value type and are refused by name, including
-  when nested in a record, choice or list. Measured with `jco` in
-  `crates/deed-codegen/component.mjs`, including a canonical variant fix for
-  single-case choices in `abi.rs`.
+  byte per element to this backend's eight-byte slot and back. Wrapper
+  allocations are rounded up to a word so a byte-sized canonical buffer cannot
+  leave the bump pointer unaligned for a later `cabi_realloc` call.
+  Capabilities and closures still have no boundary value type and are refused
+  by name, including when nested in a record, choice or list. Measured with
+  `jco` in `crates/deed-codegen/component.mjs`, including a canonical variant
+  fix for single-case choices in `abi.rs`.
 
 ### Diagnostics
 

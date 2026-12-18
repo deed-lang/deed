@@ -117,7 +117,10 @@ flattened parameters exceed sixteen values) into the module's own blocks, calls
 the compiled export, and writes the result back either as one flat value or at
 the pointer to the canonical memory return area. `list<bool>` is the smallest
 case where the layouts disagree: a canonical element is one byte and a module
-slot is eight, so the wrapper packs and widens one element at a time.
+slot is eight, so the wrapper packs and widens one element at a time. Every
+wrapper allocation is rounded up to a word: a three-byte `list<bool>` buffer
+or a small record's return area must not leave the bump pointer at a non-aligned
+address for the next `cabi_realloc` the host makes.
 
 The component encoder in `component.rs` writes record and variant definitions
 with the same names as the `.wit` file: a defined type follows by a type import
