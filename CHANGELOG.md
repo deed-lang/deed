@@ -16,7 +16,19 @@ release notes.
 
 ### Language
 
-- None yet.
+- Records, choices and lists of any crossing value cross a component
+  boundary. `deed build --component` writes a binary for exports taking and
+  returning records, choices, text, `list<T>` for any crossing `T` -- including
+  `list<bool>`, `list<string>`, lists of records or choices and nested lists --
+  as well as numbers and booleans. Each export that needs conversion gets a
+  wrapper appended in the module inside the component; `cabi_realloc` is
+  exported for memory the boundary shares, and records and choices are named
+  types in the component and its `.wit`. A `list<bool>` converts one canonical
+  byte per element to this backend's eight-byte slot and back. Capabilities and
+  closures still have no boundary value type and are refused by name, including
+  when nested in a record, choice or list. Measured with `jco` in
+  `crates/deed-codegen/component.mjs`, including a canonical variant fix for
+  single-case choices in `abi.rs`.
 
 ### Diagnostics
 

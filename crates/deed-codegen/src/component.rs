@@ -6,27 +6,19 @@
 //! was never the gap. The gap was that nothing wrapped the module in the
 //! format a component runtime reads.
 //!
-//! This writes that wrapper. For exports whose values already cross the
-//! boundary the way the canonical ABI says they do -- the scalars, where a
-//! number is an `s64` on both sides and a boolean is a `bool` on both sides --
-//! lifting is a declaration and this is the whole of it.
-//!
-//! A string is not one of those. It crosses as a pointer and a length into
-//! memory the caller asked the callee to allocate, and this backend passes one
-//! address to a header and some bytes. [`crate::adapter`] is what stands
-//! between the two, and what this adds when it is there: an alias for the
-//! memory and one for `cabi_realloc`, and a lift that names both. An export
-//! carrying nothing that needs them lifts with no options, exactly as before.
+//! This writes that wrapper. Values that already cross unchanged -- the
+//! scalars, where a number is an `s64` on both sides and a boolean is a
+//! `bool` on both sides -- lift by declaration. Text, lists, records and
+//! choices are converted by [`crate::adapter`], which appends a wrapper per
+//! export that needs one and `cabi_realloc` for memory the boundary shares.
 //!
 //! The encoding is the component model's binary format, and every constant in
 //! it was read out of a component the Bytecode Alliance's own tooling built
 //! rather than out of the specification: `crates/deed-codegen/component.mjs`
 //! builds one the same way on every commit, reads its world, and calls it.
 
-use crate::adapter::REALLOC;
+use crate::adapter::{Cross, REALLOC};
 use crate::wasm::{Module, write_u32};
-
-pub use crate::adapter::Cross;
 
 /// One function the component exports, as it appears on the boundary.
 #[derive(Clone, Debug)]
@@ -53,8 +45,7 @@ impl Lifted {
     /// there, and one that failed to name them where they are needed is a
     /// component a runtime refuses to instantiate.
     fn needs_the_memory(&self) -> bool {
-        self.params.iter().any(|one| !one.crosses_unchanged())
-            || self.result.is_some_and(|one| !one.crosses_unchanged())
+        crate::adapter::needs_adapter(&self.params, self.result.as_ref())
     }
 }
 
@@ -66,6 +57,7 @@ impl Lifted {
 /// and at the index it had. That is what keeps the two commands describing one
 /// compiler rather than two.
 pub fn encode(core: &Module, lifted: &[Lifted]) -> Vec<u8> {
+    let plan = TypePlan::build(lifted);
     let mut out = Vec::new();
     // The allocator's presence is how this tells an adapted module from one
     // that needed nothing, rather than a flag a caller could get wrong.
@@ -76,6 +68,12 @@ pub fn encode(core: &Module, lifted: &[Lifted]) -> Vec<u8> {
     // a reader this is a component rather than a module; a core module writes
     // a version of 1 and a layer of 0 in the same four bytes.
     out.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+
+    // Named record and choice definitions need a type section and a naming
+    // import section interleaved before anything can refer to their aliases.
+    // Components with no named type emit nothing here, keeping the bytes and
+    // section order of the components that existed before.
+    out.extend_from_slice(&plan.prefix);
 
     // The core module, whole, as section 1's payload.
     section(&mut out, 1, &core.encode());
@@ -110,42 +108,8 @@ pub fn encode(core: &Module, lifted: &[Lifted]) -> Vec<u8> {
     }
     section(&mut out, 6, &aliases);
 
-    // A component function type per export, and in front of them the types
-    // that are not a single byte. A value type is written as a primitive byte
-    // or as an index into this section, so anything with a shape of its own
-    // is spelled out first and pointed at afterwards.
-    let mut defined: Vec<Cross> = Vec::new();
-    for one in lifted {
-        for carried in one.params.iter().chain(one.result.iter()) {
-            if carried.definition().is_some() && !defined.contains(carried) {
-                defined.push(*carried);
-            }
-        }
-    }
-
-    let mut types = Vec::new();
-    write_u32(&mut types, (defined.len() + lifted.len()) as u32);
-    for carried in &defined {
-        types.extend_from_slice(carried.definition().expect("it is in this list for that"));
-    }
-    for one in lifted {
-        types.push(0x40);
-        write_u32(&mut types, one.params.len() as u32);
-        for (at, param) in one.params.iter().enumerate() {
-            name(&mut types, &format!("p{at}"));
-            valtype(&mut types, param, &defined);
-        }
-        match &one.result {
-            Some(result) => {
-                types.push(0x00);
-                valtype(&mut types, result, &defined);
-            }
-            // Not a zero-length list of results: the format spells "none"
-            // with its own pair of bytes.
-            None => types.extend_from_slice(&[0x01, 0x00]),
-        }
-    }
-    section(&mut out, 7, &types);
+    // Component function types come after every value type they refer to.
+    section(&mut out, 7, &plan.types);
 
     // The lift itself. The options are where the memory and the allocator go;
     // an export carrying nothing that needs either says it has none, which is
@@ -168,7 +132,7 @@ pub fn encode(core: &Module, lifted: &[Lifted]) -> Vec<u8> {
         } else {
             canon.push(0x00);
         }
-        write_u32(&mut canon, (defined.len() + at) as u32);
+        write_u32(&mut canon, plan.func_base + at as u32);
     }
     section(&mut out, 8, &canon);
 
@@ -187,6 +151,280 @@ pub fn encode(core: &Module, lifted: &[Lifted]) -> Vec<u8> {
     out
 }
 
+/// The type and naming sections one component needs.
+struct TypePlan {
+    /// Interleaved type definitions and type imports for named layouts, in
+    /// dependency order, already wrapped as component sections.
+    prefix: Vec<u8>,
+    /// The final type section payload holding one component function type per
+    /// export.
+    types: Vec<u8>,
+    /// Type index of the first component function type.
+    func_base: u32,
+}
+
+impl TypePlan {
+    fn build(lifted: &[Lifted]) -> Self {
+        let named = lifted.iter().any(|one| {
+            one.params
+                .iter()
+                .chain(one.result.iter())
+                .any(Cross::contains_named)
+        });
+        if named {
+            Self::with_named(lifted)
+        } else {
+            Self::without_named(lifted)
+        }
+    }
+
+    /// The path components took before records and choices existed: all
+    /// defined types first, then all function types, in one type section.
+    /// Primitive, text and list components therefore keep their exact bytes.
+    fn without_named(lifted: &[Lifted]) -> Self {
+        let mut defined: Vec<Cross> = Vec::new();
+        for one in lifted {
+            for carried in one.params.iter().chain(one.result.iter()) {
+                collect_unnamed(carried, &mut defined);
+            }
+        }
+        let mut types = Vec::new();
+        write_u32(&mut types, (defined.len() + lifted.len()) as u32);
+        for carried in &defined {
+            if let Cross::List(element) = carried {
+                types.push(0x70);
+                types.extend(unnamed_valtype(element, &defined));
+            }
+        }
+        for one in lifted {
+            append_func_type(&mut types, one, |carried| {
+                unnamed_valtype(carried, &defined)
+            });
+        }
+        TypePlan {
+            prefix: Vec::new(),
+            types,
+            func_base: defined.len() as u32,
+        }
+    }
+
+    /// Records and choices are named types in WIT. The component format
+    /// gives them names through a type import aliasing the defined type, and
+    /// each such pair consumes two entries of the type index space. Their
+    /// definitions and imports are emitted in dependency order before the
+    /// function types that use them.
+    fn with_named(lifted: &[Lifted]) -> Self {
+        let mut builder = TypeBuilder::default();
+        let mut funcs: Vec<EncodedFunc> = Vec::new();
+        for one in lifted {
+            let mut params = Vec::new();
+            for param in &one.params {
+                params.push(builder.valtype(param));
+            }
+            let result = one.result.as_ref().map(|result| builder.valtype(result));
+            funcs.push((params, result));
+        }
+        let func_base = builder.next_type;
+        let mut types = Vec::new();
+        write_u32(&mut types, lifted.len() as u32);
+        for (params, result) in funcs {
+            types.push(0x40);
+            write_u32(&mut types, params.len() as u32);
+            for (at, vt) in params.into_iter().enumerate() {
+                name(&mut types, &format!("p{at}"));
+                types.extend(vt);
+            }
+            match result {
+                Some(vt) => {
+                    types.push(0x00);
+                    types.extend(vt);
+                }
+                None => types.extend_from_slice(&[0x01, 0x00]),
+            }
+        }
+        let mut prefix = Vec::new();
+        for (id, payload) in builder.sections {
+            section(&mut prefix, id, &payload);
+        }
+        TypePlan {
+            prefix,
+            types,
+            func_base,
+        }
+    }
+}
+
+/// Collects anonymous value types with their dependencies first.
+fn collect_unnamed(cross: &Cross, out: &mut Vec<Cross>) {
+    if let Cross::List(element) = cross {
+        collect_unnamed(element, out);
+        if !out.contains(cross) {
+            out.push(cross.clone());
+        }
+    }
+}
+
+/// Encodes the valtype of a component with no named layouts.
+fn unnamed_valtype(cross: &Cross, defined: &[Cross]) -> Vec<u8> {
+    if let Some(byte) = cross.primitive_byte() {
+        return vec![byte];
+    }
+    let at = defined
+        .iter()
+        .position(|known| known == cross)
+        .expect("a non-primitive type with no named layout was collected above");
+    let mut out = Vec::new();
+    write_u32(&mut out, at as u32);
+    out
+}
+
+fn append_func_type(types: &mut Vec<u8>, one: &Lifted, mut valtype: impl FnMut(&Cross) -> Vec<u8>) {
+    types.push(0x40);
+    write_u32(types, one.params.len() as u32);
+    for (at, param) in one.params.iter().enumerate() {
+        name(types, &format!("p{at}"));
+        types.extend(valtype(param));
+    }
+    match &one.result {
+        Some(result) => {
+            types.push(0x00);
+            types.extend(valtype(result));
+        }
+        None => types.extend_from_slice(&[0x01, 0x00]),
+    }
+}
+
+/// One lifted function's encoded parameter and result valtypes, before the
+/// value types are all resolved and the function type entries can be written.
+type EncodedFunc = (Vec<Vec<u8>>, Option<Vec<u8>>);
+
+/// Type index that grows as definitions and naming imports are emitted.
+#[derive(Default)]
+struct TypeBuilder {
+    sections: Vec<(u8, Vec<u8>)>,
+    next_type: u32,
+    lists: Vec<(Cross, u32)>,
+    named: Vec<(Cross, u32)>,
+}
+
+impl TypeBuilder {
+    fn add_section(&mut self, id: u8, payload: Vec<u8>) {
+        self.sections.push((id, payload));
+    }
+
+    fn valtype(&mut self, cross: &Cross) -> Vec<u8> {
+        if let Some(byte) = cross.primitive_byte() {
+            return vec![byte];
+        }
+        match cross {
+            Cross::List(element) => {
+                if let Some((_, at)) = self.lists.iter().find(|(known, _)| known == cross) {
+                    return leb(*at);
+                }
+                let element_vt = self.valtype(element);
+                let defined = self.next_type;
+                self.next_type += 1;
+                let mut payload = Vec::new();
+                write_u32(&mut payload, 1);
+                payload.push(0x70);
+                payload.extend(element_vt);
+                self.add_section(7, payload);
+                self.lists.push((cross.clone(), defined));
+                leb(defined)
+            }
+            Cross::Record {
+                name: layout_name,
+                fields,
+            } => {
+                if let Some((_, at)) = self.named.iter().find(|(known, _)| known == cross) {
+                    return leb(*at);
+                }
+                let mut fields_encoding = Vec::new();
+                write_u32(&mut fields_encoding, fields.len() as u32);
+                for (field_name, field_ty) in fields {
+                    name(&mut fields_encoding, field_name);
+                    let vt = self.valtype(field_ty);
+                    fields_encoding.extend(vt);
+                }
+                let defined = self.next_type;
+                self.next_type += 1;
+                let mut payload = Vec::new();
+                write_u32(&mut payload, 1);
+                payload.push(0x72);
+                payload.extend(fields_encoding);
+                self.add_section(7, payload);
+                let alias = self.named_import(layout_name, defined);
+                self.named.push((cross.clone(), alias));
+                leb(alias)
+            }
+            Cross::Variant {
+                name: layout_name,
+                cases,
+            } => {
+                if let Some((_, at)) = self.named.iter().find(|(known, _)| known == cross) {
+                    return leb(*at);
+                }
+                let mut cases_encoding = Vec::new();
+                write_u32(&mut cases_encoding, cases.len() as u32);
+                for case in cases {
+                    name(&mut cases_encoding, &case.name);
+                    let payload_vt = match case.fields.as_slice() {
+                        [] => None,
+                        [(_, ty)] => Some(self.valtype(ty)),
+                        _ => {
+                            let auxiliary = Cross::Record {
+                                name: format!("{layout_name}-{}", case.name),
+                                fields: case.fields.clone(),
+                            };
+                            Some(self.valtype(&auxiliary))
+                        }
+                    };
+                    match payload_vt {
+                        Some(vt) => {
+                            cases_encoding.push(0x01);
+                            cases_encoding.extend(vt);
+                        }
+                        None => cases_encoding.push(0x00),
+                    }
+                    cases_encoding.push(0x00); // no refined case
+                }
+                let defined = self.next_type;
+                self.next_type += 1;
+                let mut payload = Vec::new();
+                write_u32(&mut payload, 1);
+                payload.push(0x71);
+                payload.extend(cases_encoding);
+                self.add_section(7, payload);
+                let alias = self.named_import(layout_name, defined);
+                self.named.push((cross.clone(), alias));
+                leb(alias)
+            }
+            Cross::Bool | Cross::Signed64 | Cross::Text => unreachable!("primitive handled above"),
+        }
+    }
+
+    /// Emits a component type import naming `defined`, and returns the index
+    /// of the imported alias.
+    fn named_import(&mut self, type_name: &str, defined: u32) -> u32 {
+        let alias = self.next_type;
+        self.next_type += 1;
+        let mut payload = Vec::new();
+        write_u32(&mut payload, 1);
+        payload.push(0x00);
+        name(&mut payload, type_name);
+        payload.extend_from_slice(&[0x03, 0x00]);
+        write_u32(&mut payload, defined);
+        self.add_section(10, payload);
+        alias
+    }
+}
+
+fn leb(value: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_u32(&mut out, value);
+    out
+}
+
 /// A section: one byte of identity, a length, and the bytes.
 fn section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
     out.push(id);
@@ -200,23 +438,10 @@ fn name(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(text.as_bytes());
 }
 
-/// One value type: a primitive's byte, or the index of a type defined above.
-fn valtype(out: &mut Vec<u8>, carried: &Cross, defined: &[Cross]) {
-    match carried.byte() {
-        Some(byte) => out.push(byte),
-        None => {
-            let at = defined
-                .iter()
-                .position(|one| one == carried)
-                .expect("a type with no byte of its own was written out above");
-            write_u32(out, at as u32);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::CaseCross;
     use crate::wasm::{Func, FuncType, Ins, Module, ValType};
 
     /// A module with one function, so a test has something to wrap.
@@ -425,12 +650,17 @@ mod tests {
             }
             .needs_the_memory()
         };
+        let numbers = || Cross::List(Box::new(Cross::Signed64));
         assert!(!one(vec![Cross::Signed64], Some(Cross::Bool)));
         assert!(one(vec![Cross::Text], Some(Cross::Bool)));
         assert!(one(vec![Cross::Signed64], Some(Cross::Text)));
         assert!(one(vec![Cross::Bool, Cross::Text], None));
-        assert!(one(vec![Cross::Numbers], Some(Cross::Bool)));
-        assert!(one(vec![Cross::Signed64], Some(Cross::Numbers)));
+        assert!(one(vec![numbers()], Some(Cross::Bool)));
+        assert!(one(vec![Cross::Signed64], Some(numbers())));
+        assert!(
+            one(vec![Cross::Signed64; 17], Some(Cross::Signed64)),
+            "a long parameter list spills into memory even when every type is a scalar"
+        );
     }
 
     /// A type with a shape of its own is written out and pointed at.
@@ -447,8 +677,8 @@ mod tests {
         let carrying = vec![Lifted {
             name: "doubled".to_string(),
             core: "doubled.lift".to_string(),
-            params: vec![Cross::Numbers],
-            result: Some(Cross::Numbers),
+            params: vec![Cross::List(Box::new(Cross::Signed64))],
+            result: Some(Cross::List(Box::new(Cross::Signed64))),
         }];
 
         let types = payload(&encode(&core, &carrying), 7);
@@ -482,6 +712,122 @@ mod tests {
                 0x01, 0x40, 0x02, 0x02, b'p', b'0', 0x78, 0x02, b'p', b'1', 0x78, 0x00, 0x78
             ]
         );
+    }
+
+    /// A record and a choice are named types on the boundary: each defined
+    /// type is followed by a naming import aliasing it, a choice with a
+    /// multi-field case defines that auxiliary record first, and the
+    /// function type afterwards refers to the imported aliases by index.
+    #[test]
+    fn named_record_and_variant_types_are_defined_and_named_before_the_function() {
+        let mut core = adder();
+        core.export(REALLOC, 0);
+        let record = Cross::Record {
+            name: "point".to_string(),
+            fields: vec![
+                ("x".to_string(), Cross::Signed64),
+                ("y".to_string(), Cross::Bool),
+            ],
+        };
+        let variant = Cross::Variant {
+            name: "shape".to_string(),
+            cases: vec![
+                CaseCross {
+                    name: "dot".to_string(),
+                    fields: Vec::new(),
+                },
+                CaseCross {
+                    name: "circle".to_string(),
+                    fields: vec![("radius".to_string(), Cross::Signed64)],
+                },
+                CaseCross {
+                    name: "rect".to_string(),
+                    fields: vec![
+                        ("width".to_string(), Cross::Signed64),
+                        ("height".to_string(), Cross::Signed64),
+                    ],
+                },
+            ],
+        };
+        let lifted = vec![Lifted {
+            name: "take".to_string(),
+            core: "take.lift".to_string(),
+            params: vec![record],
+            result: Some(variant),
+        }];
+        let bytes = encode(&core, &lifted);
+        let all = sections(&bytes);
+        let ids: Vec<u8> = all.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![7, 10, 7, 10, 7, 10, 1, 2, 6, 7, 8, 11]);
+
+        assert_eq!(
+            all[0].1,
+            vec![0x01, 0x72, 0x02, 0x01, b'x', 0x78, 0x01, b'y', 0x7f],
+            "record point defined first"
+        );
+        assert_eq!(
+            all[1].1,
+            vec![
+                0x01, 0x00, 0x05, b'p', b'o', b'i', b'n', b't', 0x03, 0x00, 0x00
+            ],
+            "point is imported under its world name and aliases type 0"
+        );
+        assert_eq!(
+            all[2].1,
+            vec![
+                0x01, 0x72, 0x02, 0x05, b'w', b'i', b'd', b't', b'h', 0x78, 0x06, b'h', b'e', b'i',
+                b'g', b'h', b't', 0x78
+            ],
+            "the multi-field case is its own auxiliary record"
+        );
+        assert_eq!(
+            all[3].1,
+            vec![
+                0x01, 0x00, 0x0a, b's', b'h', b'a', b'p', b'e', b'-', b'r', b'e', b'c', b't', 0x03,
+                0x00, 0x02
+            ],
+            "shape-rect aliases type 2"
+        );
+        assert_eq!(
+            all[4].1,
+            vec![
+                0x01, 0x71, 0x03, 0x03, b'd', b'o', b't', 0x00, 0x00, 0x06, b'c', b'i', b'r', b'c',
+                b'l', b'e', 0x01, 0x78, 0x00, 0x04, b'r', b'e', b'c', b't', 0x01, 0x03, 0x00
+            ],
+            "variant shape: dot no payload, circle s64, rect aliases shape-rect"
+        );
+        assert_eq!(
+            all[5].1,
+            vec![
+                0x01, 0x00, 0x05, b's', b'h', b'a', b'p', b'e', 0x03, 0x00, 0x04
+            ],
+            "shape aliases type 4"
+        );
+        assert_eq!(
+            all[9].1,
+            vec![0x01, 0x40, 0x01, 0x02, b'p', b'0', 0x01, 0x00, 0x05],
+            "take takes alias 1 and returns alias 5"
+        );
+        assert_eq!(
+            all[10].1.last(),
+            Some(&0x06),
+            "the lift names the function type at index 6"
+        );
+    }
+
+    /// All sections in file order.
+    fn sections(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
+        let mut at = 8;
+        let mut all = Vec::new();
+        while at < bytes.len() {
+            let id = bytes[at];
+            at += 1;
+            let (size, width) = read_u32(&bytes[at..]);
+            at += width;
+            all.push((id, bytes[at..at + size as usize].to_vec()));
+            at += size as usize;
+        }
+        all
     }
 
     /// The payload of the first section with this id.

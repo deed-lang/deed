@@ -53,16 +53,17 @@ Options:
   --component             With `build`, write a core module, the `.wit` world
                           its exports describe, and a component binary, instead
                           of a standalone program. The component is written
-                          when every export carries numbers, booleans, text or
-                          a list of numbers; anything wider needs adapters that
-                          are not written, and says so by name. Refuses programs
-                          that declare `main` or use a capability in an exported
-                          function's signature.
+                          when every exported value can cross the canonical
+                          ABI: numbers, booleans, text, lists of them, records
+                          and choices. A capability or closure has no boundary
+                          value type yet and is refused by name. Refuses
+                          programs that declare `main`.
   --reuse                 With `build`, print what each function does with each
                           parameter: `releases`, `returns`, `retains` or
                           `keeps`. Answers the question a caller has to ask
-                          before handing over its only reference. Prints only;
-                          nothing acts on it yet.
+                          before handing over its only reference. The compiled
+                          backend consumes it when a walk hands a list to a
+                          single-use `push` behind a call.
   --lock <path>           Write a lock file listing every input with its
                           SHA-256 hash. Existing file is overwritten.
   --locked <path>         Refuse to proceed if any input differs from the lock
@@ -100,16 +101,15 @@ every function the module declares. A function is its own export; there is no
 in WIT and are refused with an explanation. Tests are not part of the interface.
 
 The component binary is written when every export carries values the canonical
-ABI has a crossing for here: a number and a boolean cross unchanged, and text
-and a list of numbers cross through `cabi_realloc` and a wrapper per export,
-which the component carries. A list of numbers needs no element loop because
-both sides keep an `s64` in eight bytes. Anything wider -- a list of anything
-else, a record, a choice -- has adapters that are not written; those modules get
-the core module and the world, and a line naming the export and what it needs. A
-component that answered wrongly would be worse than one that is not written. Every part of this is measured on every commit
-against the Bytecode Alliance's own tooling, and
-`design/decisions/2026-08-09-a-component-for-what-crosses-unchanged.md` says
-what is still missing.
+ABI has a crossing for here: numbers and booleans cross unchanged, and text,
+lists of any crossing element, records and choices cross through `cabi_realloc`
+and a wrapper per export, which the component carries. Fields and list elements
+are converted one at a time where the boundary layout differs, as a `list<bool>`
+does because a canonical bool is one byte and a slot here is eight. Records and
+choices are named types in the component and its `.wit`. A capability or closure
+has no boundary value type and is refused by name, so no component that answers
+wrongly is written. Every part of this is measured on every commit against the
+Bytecode Alliance's own tooling.
 `deed doc` writes the API reference a module carries to standard output, as
 Markdown. There are no visibility modifiers here, so every declaration is API
 and there is nothing to decide about what belongs on the page: the signature,

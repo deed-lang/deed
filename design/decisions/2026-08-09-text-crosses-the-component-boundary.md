@@ -105,6 +105,43 @@ What is still refused is what needs a loop over elements or fields: a list of
 anything but numbers, a record, a choice. `list<bool>` is on that list rather
 than this one, because a canonical `bool` is one byte and a slot here is eight.
 
+## Records, choices and general lists, added since
+
+The remaining value shapes now cross too. `adapter::Cross` is a recursive
+description of the boundary type rather than four fixed cases: records keep
+their assigned WIT names and field order, choices their case names and fields,
+and lists any crossing element. The wrapper generator in
+`crates/deed-codegen/src/adapter.rs` converts each parameter from the canonical
+flat arguments (or the single memory pointer the canonical ABI uses when the
+flattened parameters exceed sixteen values) into the module's own blocks, calls
+the compiled export, and writes the result back either as one flat value or at
+the pointer to the canonical memory return area. `list<bool>` is the smallest
+case where the layouts disagree: a canonical element is one byte and a module
+slot is eight, so the wrapper packs and widens one element at a time.
+
+The component encoder in `component.rs` writes record and variant definitions
+with the same names as the `.wit` file: a defined type follows by a type import
+aliasing it, and a multi-field variant case is defined first as the auxiliary
+record WIT already prints. Components with only primitives, text or lists keep
+their old exact bytes and section order. `abi.rs` now uses the declared
+`choice` flag rather than the internal tag heuristic, so a one-case choice is
+still a canonical variant with a discriminant; the internal backend layout for
+it remains untagged.
+
+Measured through `component.mjs`: a record arrives field by field and returns
+in canonical memory; choices with zero, one and multiple fields round-trip
+including an auxiliary record; `list<bool>`, `list<string>`, `list<list<s64>>`
+and `list<choice>` cross both ways; an empty list crosses as empty; a record
+holding text and a bool list round-trips; and a capability is refused by name
+with no component written. `spill` across more than sixteen flat parameters is
+exercised too, both as one large record and as mixed scalar/string/record
+arguments.
+
+Still refused are capabilities and closures, whose component-model counterpart
+is a resource this language does not have yet. Wrappers remain one per export
+and are not shared. Nothing is freed, and the memory reclamation work above is
+still separate from these boundary adapters.
+
 ## What this buys
 
 Measured through `jco`, which bundles the Bytecode Alliance's own `wasm-tools`,
@@ -199,9 +236,11 @@ and every export the compiler emitted is still there, at the index it had.
 
 ## Open Questions (required)
 
-- A list, a record and a choice, which are what is left. The lowering is per
-  element and per field, which this now has somewhere to put and something to
-  test against.
+- A list, a record and a choice were the first open question and are answered
+  by the update above: all cross, through a recursive wrapper. What remains is
+  a capability or closure, refused until a resource design exists. The lowering
+  is per element and per field, which this now has somewhere to put and
+  something to test against.
 - Whether the wrappers should share one lowering helper. The measurement that
   would decide it is module size against export count, and nothing has asked.
 - Whether a host driving allocation from outside changes the answer in

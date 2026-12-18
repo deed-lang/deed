@@ -9,15 +9,16 @@
 // module into a component that exported nothing.
 //
 // That gap is closed, so this file now measures the thing working rather than
-// the thing missing. Three halves of it, because the third is still true:
+// the thing missing:
 //
 //   - a component `deed build --component` wrote whose exports need no
 //     adapters, which answers correctly when a component runtime calls it;
-//   - one whose exports carry text, which needs `cabi_realloc` and the two
-//     halves of a string, and which answers correctly through the same
-//     runtime;
-//   - and a module carrying a list, which is not given a component at all,
-//     because the adapters for that are not written.
+//   - one whose exports carry text, lists of numbers, lists of booleans,
+//     lists of text or lists of lists, records and choices, which all need
+//     `cabi_realloc` and wrappers converting between the boundary's canonical
+//     layout and this backend's own;
+//   - and a capability, which still has no component boundary type and is
+//     refused by name rather than given a component that would answer wrongly.
 //
 // `jco` bundles the Bytecode Alliance's own `wasm-tools` and adds a
 // transpiler, so the calls below go through a real component runtime rather
@@ -25,8 +26,8 @@
 //
 //   node crates/deed-codegen/component.mjs <path to deed> <scratch directory>
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -249,45 +250,200 @@ check(
   `${back.length} back, last ${back[back.length - 1]}`,
 );
 
-// -- and what still has none ------------------------------------------------
+// -- records, choices and lists of anything --------------------------------
 //
-// A list of anything wider than a number crosses as a pointer and a length as
-// well, and the elements behind it have to be lowered one at a time. Nothing
-// here does that, so the component is not written rather than written wrongly.
-const LIST = `module rows
+// A record is its fields in order, a choice is a discriminant and the join of
+// its cases' payloads, and a list is a pointer and count whatever its element.
+// The boundary's layouts are the canonical ABI's, not this backend's, so every
+// field and element is converted. `negate_flags` is the case where the two
+// layouts disagree even for the same value: a canonical `bool` in a list is
+// one byte and a slot here is eight.
+const KINDS = `module kinds
 
-fn firsts(rows: List<String>) -> String { join(rows, ",") }
+record Point {
+    x: Int,
+    y: Int,
+}
+
+record Label {
+    point: Point,
+    text: String,
+    flags: List<Bool>,
+}
+
+choice Shape {
+    Dot,
+    Circle { radius: Int },
+    Rect { width: Int, height: Int },
+}
+
+fn add_points(a: Point, b: Point) -> Point {
+    Point { x: a.x + b.x, y: a.y + b.y }
+}
+
+fn add_one(n: Int) -> Int {
+    n + 1
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        Dot => 0,
+        Circle { radius } => radius * radius * 3,
+        Rect { width, height } => width * height,
+    }
+}
+
+fn make_rect(width: Int, height: Int) -> Shape {
+    Rect { width: width, height: height }
+}
+
+fn relabel(label: Label, extra: String) -> Label {
+    Label {
+        point: Point { x: label.point.x + 1, y: label.point.y },
+        text: label.text + extra,
+        flags: label.flags,
+    }
+}
+
+fn negate_flags(bits: List<Bool>) -> List<Bool> {
+    for bit in bits with out = [] { push(out, !bit) }
+}
+
+fn exclaim(words: List<String>) -> List<String> {
+    for word in words with out = [] { push(out, word + "!") }
+}
+
+fn echo_shapes(shapes: List<Shape>) -> List<Shape> {
+    for shape in shapes with out = [] { push(out, shape) }
+}
+
+fn row_total(row: List<Int>) -> Int {
+    for n in row with sum = 0 { sum + n }
+}
+
+fn rows_total(rows: List<List<Int>>) -> Int {
+    for row in rows with sum = 0 { sum + row_total(row) }
+}
 `;
 
-const list = join(scratch, "rows.deed");
-writeFileSync(list, LIST);
-const refused = execFileSync(deed, ["build", "--component", list], { encoding: "utf8" });
+const kinds = join(scratch, "kinds.deed");
+writeFileSync(kinds, KINDS);
+execFileSync(deed, ["build", "--component", kinds], { encoding: "utf8" });
+const shaped = join(scratch, "kinds.component.wasm");
+const kindsWorld = jco(["wit", shaped], { encoding: "utf8" });
 check(
-  "a module carrying a list is told which export needs adapters that are not written",
-  refused.includes("no component binary") &&
-    refused.includes("firsts") &&
-    refused.includes("canonical ABI"),
-  JSON.stringify(refused),
+  "the world names the record and the choice types",
+  kindsWorld.includes("record point {") &&
+    kindsWorld.includes("record shape-rect {") &&
+    kindsWorld.includes("variant shape {") &&
+    kindsWorld.includes("dot,") &&
+    kindsWorld.includes("circle(s64),") &&
+    kindsWorld.includes("rect(shape-rect),"),
+  kindsWorld,
+);
+check(
+  "and spells lists of text, bools, choices and nested numbers",
+  kindsWorld.includes("export negate-flags: func(p0: list<bool>) -> list<bool>") &&
+    kindsWorld.includes("export exclaim: func(p0: list<string>) -> list<string>") &&
+    kindsWorld.includes("export echo-shapes: func(p0: list<shape>) -> list<shape>") &&
+    kindsWorld.includes("export rows-total: func(p0: list<list<s64>>) -> s64") &&
+    kindsWorld.includes("export add-points: func(p0: point, p1: point) -> point") &&
+    kindsWorld.includes("export add-one: func(p0: s64) -> s64"),
+  kindsWorld,
 );
 
-let wrote = true;
-try {
-  readFileSync(join(scratch, "rows.component.wasm"));
-} catch {
-  wrote = false;
-}
-check("and is not given a component that would answer wrongly", !wrote);
+jco(["transpile", shaped, "-o", join(scratch, "kinds"), "--name", "kinds"], { stdio: "pipe" });
+const kindsRun = await import(pathToFileURL(resolve(scratch, "kinds", "kinds.js")).href);
 
-// The world and the core module are still written for it, because the
-// derivation is the claim and it does not depend on the adapters.
 check(
-  "while the world it derived is still there",
-  readFileSync(join(scratch, "rows.wit"), "utf8").includes("export firsts:"),
+  "an export that needs no adapter still answers under its kebab name",
+  kindsRun.addOne(41n) === 42n && kindsRun.addPoints({ x: 1n, y: 2n }, { x: 30n, y: 40n }).x === 31n,
+  `${kindsRun.addOne(41n)}`,
+);
+
+const added = kindsRun.addPoints({ x: 1n, y: 2n }, { x: 30n, y: 40n });
+check("a record arrives field by field and comes back in canonical memory", added.x === 31n && added.y === 42n, `${added.x},${added.y}`);
+check("a choice without a payload crosses", kindsRun.area({ tag: "dot" }) === 0n, `${kindsRun.area({ tag: "dot" })}`);
+check("a one-field case crosses", kindsRun.area({ tag: "circle", val: 4n }) === 48n, `${kindsRun.area({ tag: "circle", val: 4n })}`);
+check(
+  "a multi-field case crosses through its auxiliary record",
+  kindsRun.area({ tag: "rect", val: { width: 5n, height: 6n } }) === 30n,
+  `${kindsRun.area({ tag: "rect", val: { width: 5n, height: 6n } })}`,
+);
+const made = kindsRun.makeRect(7n, 8n);
+check("a choice built by the module comes back with its fields", made.tag === "rect" && made.val.width === 7n && made.val.height === 8n, JSON.stringify(made, (_, v) => typeof v === "bigint" ? `${v}n` : v));
+
+const label = { point: { x: 4n, y: 9n }, text: "héllo", flags: [true, false, true] };
+const relabelled = kindsRun.relabel(label, "!");
+check(
+  "a record holding a record, text and a list of bools keeps every part",
+  relabelled.point.x === 5n &&
+    relabelled.point.y === 9n &&
+    relabelled.text === "héllo!" &&
+    `${relabelled.flags}` === "true,false,true",
+  JSON.stringify(relabelled, (_, v) => (typeof v === "bigint" ? `${v}n` : v)),
+);
+
+const negated = kindsRun.negateFlags([true, false, true]);
+check("a list of bools crosses one canonical byte per element", `${negated}` === "false,true,false", `${negated}`);
+check("an empty list of bools crosses as empty", kindsRun.negateFlags([]).length === 0);
+const exclaimed = kindsRun.exclaim(["one", "two", "é"]);
+check("a list of text crosses element by element", `${exclaimed}` === "one!,two!,é!", `${exclaimed}`);
+check("an empty list of text crosses as empty", kindsRun.exclaim([]).length === 0);
+check("nested lists of numbers cross in both directions", kindsRun.rowsTotal([[1n, 2n], [3n, 4n, 5n], []]) === 15n, `${kindsRun.rowsTotal([[1n, 2n], [3n, 4n, 5n], []])}`);
+
+const shapesIn = [
+  { tag: "dot" },
+  { tag: "circle", val: 2n },
+  { tag: "rect", val: { width: 3n, height: 4n } },
+];
+const shapesOut = kindsRun.echoShapes(shapesIn);
+check(
+  "a list of choices round trips every case",
+  shapesOut.length === 3 &&
+    shapesOut[0].tag === "dot" &&
+    shapesOut[1].tag === "circle" &&
+    shapesOut[1].val === 2n &&
+    shapesOut[2].tag === "rect" &&
+    shapesOut[2].val.width === 3n &&
+    shapesOut[2].val.height === 4n,
+  JSON.stringify(shapesOut, (_, v) => typeof v === "bigint" ? `${v}n` : v),
+);
+check("an empty list of choices crosses as empty", kindsRun.echoShapes([]).length === 0);
+
+// -- and what still has none ------------------------------------------------
+//
+// A capability is a handle scoped to its issuer. The component model's answer
+// is a resource and this language has no such type yet, so a signature naming
+// one is refused by name rather than given a component that would answer
+// wrongly.
+const CAP = `module cap
+
+fn write_it(c: Console, msg: String) -> ()
+  uses Io.write,
+{ Io.write(c, msg) }
+`;
+
+const cap = join(scratch, "cap.deed");
+writeFileSync(cap, CAP);
+const refused = spawnSync(deed, ["build", "--component", cap], { encoding: "utf8" });
+const refusal = `${refused.stdout ?? ""}${refused.stderr ?? ""}`;
+check(
+  "a capability in an export is refused by name",
+  refused.status !== 0 &&
+    refusal.includes("write_it") &&
+    refusal.includes("capabilities are scoped to their issuer"),
+  refusal,
+);
+check("no component binary for the capability", !existsSync(join(scratch, "cap.component.wasm")));
+check(
+  "and no core module or world either",
+  !existsSync(join(scratch, "cap.wasm")) && !existsSync(join(scratch, "cap.wit")),
 );
 
 console.log(
   failures === 0
-    ? "\nmeasured: components that run, with and without the adapters, and a refusal where they are missing"
+    ? "\nmeasured: components that run, with and without the adapters, and a refusal for capabilities"
     : `\n${failures} failed`,
 );
 process.exit(failures === 0 ? 0 : 1);

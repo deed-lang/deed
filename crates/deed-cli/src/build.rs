@@ -199,8 +199,8 @@ pub(super) fn build_component(
                     .iter()
                     .map(|(name, params, result)| deed_codegen::adapter::Crossing {
                         name,
-                        params,
-                        result: *result,
+                        params: params.as_slice(),
+                        result: result.clone(),
                     })
                     .collect();
                 let added = deed_codegen::adapter::adapt(&mut inside, &named);
@@ -209,13 +209,13 @@ pub(super) fn build_component(
                     .enumerate()
                     .map(
                         |(at, (name, params, result))| deed_codegen::component::Lifted {
-                            name: name.clone(),
+                            name: to_kebab(name),
                             core: added
                                 .as_ref()
                                 .and_then(|added| added.wrappers[at].clone())
                                 .unwrap_or_else(|| name.clone()),
                             params: params.clone(),
-                            result: *result,
+                            result: result.clone(),
                         },
                     )
                     .collect();

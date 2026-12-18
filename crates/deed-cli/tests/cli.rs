@@ -3054,15 +3054,10 @@ fn component_build_writes_one_for_a_module_carrying_text() {
     );
 }
 
-/// A function carrying a list is refused a component binary, by name, and
-/// everything that already worked still works.
-///
-/// A list crosses as a pointer and a length too, and every element behind it
-/// has to be lowered one at a time. Nothing does that yet. Lifting it anyway
-/// would produce a component that answers wrongly, which is worse than one
-/// that is not written, so it is not written and the reason is on the line.
+/// A function carrying a list of text gets a component too, with the element
+/// loop adapters for its list and the allocator a caller needs.
 #[test]
-fn component_build_says_which_export_needs_the_adapters() {
+fn component_build_writes_one_for_a_module_carrying_a_list_of_text() {
     let scratch = Scratch::new("component-list");
     let source = scratch.write(
         "rows.deed",
@@ -3074,13 +3069,16 @@ fn component_build_says_which_export_needs_the_adapters() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 
     let text = stdout(&output);
-    assert!(text.contains("no component binary"), "{text}");
-    assert!(text.contains("`firsts`"), "{text}");
-    assert!(text.contains("canonical ABI"), "{text}");
-    assert!(
-        !scratch.path().join("rows.component.wasm").exists(),
-        "a component that would answer wrongly is not written"
-    );
+    assert!(text.contains("rows.component.wasm"), "{text}");
+    assert!(!text.contains("no component binary"), "{text}");
+    let component = std::fs::read(scratch.path().join("rows.component.wasm")).unwrap();
+    let holds = |needle: &str| {
+        component
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    assert!(holds("cabi_realloc"), "the allocator a caller looks for");
+    assert!(holds("firsts.lift"), "the wrapper the lift points at");
     assert!(
         scratch.path().join("rows.wasm").exists() && scratch.path().join("rows.wit").exists(),
         "the core module and the world are still there"

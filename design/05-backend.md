@@ -227,31 +227,42 @@ deciding in the first place.
 a component binary. The derivation is the claim -- nobody else derives a world from
 code -- and it is checked against the rows by `crates/deed-driver/tests/wit_world.rs`.
 
-The component is written when every export carries values this backend has a crossing
-for. A number is an `s64` on both sides and a boolean is a `bool` on both sides, so
-lifting one is a declaration rather than a conversion. Text needs a conversion and gets
-one: a string crosses as a pointer and a length into memory the caller asked the callee
-to allocate, so the module inside the component carries a `cabi_realloc` and a wrapper
-per export, and the lift names both. A list of numbers crosses the same way and
-needs no element loop, because both sides keep an `s64` in eight bytes and the
-only difference is the length this backend keeps in front of them. Anything
-wider -- a list of anything else, a record, a choice --
-has adapters nobody has written, because their lowering is per element and per field.
-Those modules get the core module and the world, and a line naming the export and what
-it would need. A component that answered wrongly would be worse than one that is not
-written.
+The component is written when every export carries values the canonical ABI has
+a crossing for. A number is an `s64` on both sides and a boolean is a `bool` on
+both sides, so lifting one is a declaration rather than a conversion. Text
+needs a conversion and gets one: a string crosses as a pointer and a length
+into memory the caller asked the callee to allocate, so the module inside the
+component carries a `cabi_realloc` and a wrapper per export, and the lift names
+both.
 
-The core module beside the source has none of the adapters in it. What goes inside the
-component is that module with them appended, so every function keeps its index and every
-export keeps its name, and a host embedding `<name>.wasm` is not handed a boundary it did
-not ask for.
+Lists of any crossing element, records and choices use the same adapters. A
+list crosses as a pointer and a count, and its elements are converted one at a
+time to and from the canonical layout; that includes `list<bool>`, whose
+elements are one canonical byte rather than this backend's eight-byte slot.
+Records flatten field by field into the boundary's aligned memory layout, and
+choices carry a discriminant plus the joined flat representation of their
+cases. Multi-field cases get an auxiliary record in WIT so the component type
+matches the `.wit` beside it. Lists of numbers keep the zero-copy way back: the
+elements already have canonical eight-byte layout, so only the leading length
+is taken off.
+
+A capability or a closure has no boundary value type at all and is refused by
+name, including one hidden inside a record, choice or list; those modules get
+no component binary. That is the remaining value-boundary refusal.
+
+The core module beside the source has none of the adapters in it. What goes
+inside the component is that module with them appended, so every function keeps
+its index and its export keeps its name, and a host embedding `<name>.wasm` is
+not handed a boundary it did not ask for.
 
 Measured rather than assumed, on every commit.
-`crates/deed-codegen/component.mjs` reads each component's world with the Bytecode
-Alliance's own tooling, transpiles it, calls the exports and checks the answers -- an
-empty string, a string that is not the first parameter, two at once, text outside ASCII,
-and one long enough to need more memory than the module starts with -- and then checks
-that a module carrying a list is refused by name. What is still missing is written up in
+`crates/deed-codegen/component.mjs` reads each component's world with the
+Bytecode Alliance's own tooling, transpiles it, calls the exports and checks
+the answers -- an empty string, a string that is not the first parameter, two
+at once, text outside ASCII, one long enough to need more memory than the
+module starts with, lists of numbers and booleans and text, nested lists,
+records holding records and lists, choices with zero, one and several fields,
+and a capability refused by name. What is still missing is written up in
 `design/decisions/2026-08-09-text-crosses-the-component-boundary.md`.
 
 **What would change this:** adopting the component/import declarations sketched in

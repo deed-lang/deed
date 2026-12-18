@@ -38,14 +38,17 @@ pub(super) fn lift_all(
     program: &deed_mir::Program,
     functions: &[&deed_mir::Function],
 ) -> Result<Crossings, String> {
+    let (_, layout_names) = layout_names(program, functions);
     let mut lifted = Vec::new();
     for function in functions {
         let mut params = Vec::new();
         for (at, param) in function.params.iter().enumerate() {
-            params.push(crossing(param).ok_or_else(|| {
+            if matches!(param, deed_mir::Ty::Unit) {
+                continue;
+            }
+            params.push(crossing(param, program, &layout_names).ok_or_else(|| {
                 format!(
-                    "`{}` parameter {at} is a {} and lifting one needs canonical ABI adapters, \
-                     which are written for text and for a list of numbers and nothing wider",
+                    "`{}` parameter {at} is a {} and cannot cross a component boundary",
                     function.name,
                     to_wit_type(param, program)
                 )
@@ -53,10 +56,9 @@ pub(super) fn lift_all(
         }
         let result = match function.ret {
             deed_mir::Ty::Unit => None,
-            ref ty => Some(crossing(ty).ok_or_else(|| {
+            ref ty => Some(crossing(ty, program, &layout_names).ok_or_else(|| {
                 format!(
-                    "`{}` returns a {} and lifting one needs canonical ABI adapters, \
-                     which are written for text and for a list of numbers and nothing wider",
+                    "`{}` returns a {} and cannot cross a component boundary",
                     function.name,
                     to_wit_type(ty, program)
                 )
@@ -68,18 +70,70 @@ pub(super) fn lift_all(
 }
 
 /// The component type this one crosses as, when it can cross at all.
-pub(super) fn crossing(ty: &deed_mir::Ty) -> Option<deed_codegen::adapter::Cross> {
+///
+/// Every type the language can put in a record, choice, list or signature
+/// crosses through the canonical ABI, except the two that are not values at
+/// this boundary: a capability is a handle scoped to its issuer and a closure
+/// captures state with no boundary representation. A list or aggregate
+/// containing either is refused the same way.
+pub(super) fn crossing(
+    ty: &deed_mir::Ty,
+    program: &deed_mir::Program,
+    layout_names: &HashMap<deed_mir::LayoutId, String>,
+) -> Option<deed_codegen::adapter::Cross> {
+    use deed_codegen::adapter::{CaseCross, Cross};
     match ty {
-        deed_mir::Ty::Bool => Some(deed_codegen::adapter::Cross::Bool),
-        deed_mir::Ty::Int => Some(deed_codegen::adapter::Cross::Signed64),
-        deed_mir::Ty::Str => Some(deed_codegen::adapter::Cross::Text),
-        // A list of numbers and nothing wider: both sides keep an `s64` in
-        // eight bytes, so the elements are already what the boundary reads.
-        // A list of anything else needs lowering an element at a time.
-        deed_mir::Ty::List(element) if **element == deed_mir::Ty::Int => {
-            Some(deed_codegen::adapter::Cross::Numbers)
+        deed_mir::Ty::Bool => Some(Cross::Bool),
+        deed_mir::Ty::Int => Some(Cross::Signed64),
+        deed_mir::Ty::Str => Some(Cross::Text),
+        deed_mir::Ty::List(element) => Some(Cross::List(Box::new(crossing(
+            element,
+            program,
+            layout_names,
+        )?))),
+        deed_mir::Ty::Aggregate(id) => {
+            let layout = program.layout(*id);
+            let name = layout_names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| to_kebab(&layout.name));
+            if !layout.choice {
+                let fields = layout.variants[0]
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        Some((
+                            to_kebab(&field.name),
+                            crossing(&field.ty, program, layout_names)?,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Cross::Record { name, fields })
+            } else {
+                let cases = layout
+                    .variants
+                    .iter()
+                    .map(|variant| {
+                        let fields = variant
+                            .fields
+                            .iter()
+                            .map(|field| {
+                                Some((
+                                    to_kebab(&field.name),
+                                    crossing(&field.ty, program, layout_names)?,
+                                ))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(CaseCross {
+                            name: to_kebab(&variant.name),
+                            fields,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Cross::Variant { name, cases })
+            }
         }
-        _ => None,
+        deed_mir::Ty::Unit | deed_mir::Ty::Capability | deed_mir::Ty::Closure => None,
     }
 }
 
@@ -179,6 +233,35 @@ pub(super) fn component_name(module: &deed_ast::Module) -> String {
     }
 }
 
+/// The layouts a module's exported signatures refer to, in dependency order,
+/// and the unique WIT name each one gets.
+///
+/// Shared by the `.wit` writer and the component type encoder so a record or
+/// choice uses the same name in both files even when two generic instances
+/// would sanitize to the same kebab spelling.
+pub(super) fn layout_names(
+    program: &deed_mir::Program,
+    functions: &[&deed_mir::Function],
+) -> (Vec<deed_mir::LayoutId>, HashMap<deed_mir::LayoutId, String>) {
+    let mut needed: Vec<deed_mir::LayoutId> = Vec::new();
+    for function in functions {
+        for ty in function.params.iter().chain(std::iter::once(&function.ret)) {
+            collect_layouts(ty, program, &mut needed);
+        }
+    }
+    let mut layout_names: HashMap<deed_mir::LayoutId, String> = HashMap::new();
+    let mut used_names: HashSet<String> = HashSet::new();
+    for id in &needed {
+        let base = to_kebab(&program.layout(*id).name);
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .find(|candidate| used_names.insert(candidate.clone()))
+            .expect("some suffix is unused");
+        layout_names.insert(*id, name);
+    }
+    (needed, layout_names)
+}
+
 /// Generates a WIT world file describing the module's exported interface.
 ///
 /// Every function the module declares (excluding `main`, which was already
@@ -196,27 +279,9 @@ pub(super) fn generate_wit(
     let _ = writeln!(out);
 
     // Collect layouts that appear in any function signature, in the order
-    // they are first encountered, so the output is deterministic.
-    let mut needed: Vec<deed_mir::LayoutId> = Vec::new();
-    for function in functions {
-        for ty in function.params.iter().chain(std::iter::once(&function.ret)) {
-            collect_layouts(ty, program, &mut needed);
-        }
-    }
-
-    // A layout's MIR name can carry type arguments (`Pair<Int, Str>`) which
-    // are not WIT identifiers. Assign each needed layout one valid, unique
-    // WIT name before printing any of them.
-    let mut layout_names: HashMap<deed_mir::LayoutId, String> = HashMap::new();
-    let mut used_names: HashSet<String> = HashSet::new();
-    for id in &needed {
-        let base = to_kebab(&program.layout(*id).name);
-        let name = std::iter::once(base.clone())
-            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
-            .find(|candidate| used_names.insert(candidate.clone()))
-            .expect("some suffix is unused");
-        layout_names.insert(*id, name);
-    }
+    // they are first encountered, so the output is deterministic, and assign
+    // each one a valid, unique WIT name.
+    let (needed, layout_names) = layout_names(program, functions);
 
     // Emit type definitions before the world block that uses them.
     for id in &needed {
