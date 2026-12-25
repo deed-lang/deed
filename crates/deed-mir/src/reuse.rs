@@ -176,6 +176,12 @@ fn union(into: &mut From, other: &From) {
     }
 }
 
+fn join_slots(into: &mut HashMap<usize, From>, other: HashMap<usize, From>) {
+    for (slot, from) in other {
+        union(into.entry(slot).or_default(), &from);
+    }
+}
+
 struct Walk<'a> {
     program: &'a Program,
     function: &'a Function,
@@ -249,12 +255,19 @@ impl<'a> Walk<'a> {
             }
             Stmt::Fail { .. } => {}
             Stmt::While { condition, body } => {
-                // Twice, because a slot written on one turn is read on the
-                // next and one pass would miss the way round.
-                for _ in 0..2 {
+                // Iterate to a fixed point while joining each pass with the
+                // incoming slots, so chains longer than two assignments and
+                // values kept from before the loop are both preserved.
+                loop {
+                    let before = self.slots.clone();
                     self.expr(condition);
                     for stmt in body {
                         self.stmt(stmt);
+                    }
+                    let body_slots = std::mem::replace(&mut self.slots, before.clone());
+                    join_slots(&mut self.slots, body_slots);
+                    if self.slots == before {
+                        break;
                     }
                 }
             }
@@ -430,9 +443,12 @@ impl<'a> Walk<'a> {
                 ..
             } => {
                 self.expr(condition);
+                let before = self.slots.clone();
                 let mut all = self.block(then);
+                let then_slots = std::mem::replace(&mut self.slots, before);
                 let other = self.block(otherwise);
                 union(&mut all, &other);
+                join_slots(&mut self.slots, then_slots);
                 all
             }
 
@@ -547,5 +563,135 @@ mod tests {
     fn an_element_comes_from_the_list_and_not_the_index() {
         assert_eq!(helper_result_reaches(runtime::LIST_AT, 0), Some(true));
         assert_eq!(helper_result_reaches(runtime::LIST_AT, 1), Some(false));
+    }
+
+    #[test]
+    fn while_loop_propagates_chains_longer_than_two_assignments() {
+        use crate::{FuncId, Local, Ty};
+
+        let list_ty = Ty::List(Box::new(Ty::Int));
+        let program = Program {
+            layouts: Vec::new(),
+            functions: vec![Function {
+                name: "shift".to_string(),
+                params: vec![list_ty.clone()],
+                ret: list_ty.clone(),
+                locals: vec![
+                    list_ty.clone(),
+                    list_ty.clone(),
+                    list_ty.clone(),
+                    list_ty.clone(),
+                ],
+                internal: false,
+                body: Block {
+                    stmts: vec![
+                        Stmt::Assign {
+                            local: Local(1),
+                            value: Expr::List {
+                                element: Box::new(Ty::Int),
+                                items: Vec::new(),
+                            },
+                        },
+                        Stmt::Assign {
+                            local: Local(2),
+                            value: Expr::List {
+                                element: Box::new(Ty::Int),
+                                items: Vec::new(),
+                            },
+                        },
+                        Stmt::Assign {
+                            local: Local(3),
+                            value: Expr::List {
+                                element: Box::new(Ty::Int),
+                                items: Vec::new(),
+                            },
+                        },
+                        Stmt::While {
+                            condition: Expr::Bool(true),
+                            body: vec![
+                                Stmt::Assign {
+                                    local: Local(3),
+                                    value: Expr::Local(Local(2)),
+                                },
+                                Stmt::Assign {
+                                    local: Local(2),
+                                    value: Expr::Local(Local(1)),
+                                },
+                                Stmt::Assign {
+                                    local: Local(1),
+                                    value: Expr::Local(Local(0)),
+                                },
+                            ],
+                        },
+                    ],
+                    value: Expr::Local(Local(3)),
+                },
+            }],
+            effects: Vec::new(),
+            tests: Vec::new(),
+            skipped_tests: Vec::new(),
+            entry: None,
+        };
+
+        let summary = summarise(&program);
+        assert!(
+            summary.get(FuncId(0)).param(0).shared_with_result,
+            "3-step shift inside a while loop must still track parameter 0"
+        );
+    }
+
+    #[test]
+    fn if_expression_joins_slots_instead_of_overwriting() {
+        use crate::{FuncId, Local, Ty};
+
+        let list_ty = Ty::List(Box::new(Ty::Int));
+        let program = Program {
+            layouts: Vec::new(),
+            functions: vec![Function {
+                name: "pick".to_string(),
+                params: vec![list_ty.clone(), list_ty.clone()],
+                ret: list_ty.clone(),
+                locals: vec![list_ty.clone(), list_ty.clone(), list_ty.clone()],
+                internal: false,
+                body: Block {
+                    stmts: vec![
+                        Stmt::Assign {
+                            local: Local(2),
+                            value: Expr::Local(Local(0)),
+                        },
+                        Stmt::Discard(Expr::If {
+                            condition: Box::new(Expr::Bool(true)),
+                            then: Box::new(Block {
+                                stmts: vec![Stmt::Assign {
+                                    local: Local(2),
+                                    value: Expr::Local(Local(1)),
+                                }],
+                                value: Expr::Unit,
+                            }),
+                            otherwise: Box::new(Block {
+                                stmts: Vec::new(),
+                                value: Expr::Unit,
+                            }),
+                            ty: Box::new(Ty::Unit),
+                        }),
+                    ],
+                    value: Expr::Local(Local(2)),
+                },
+            }],
+            effects: Vec::new(),
+            tests: Vec::new(),
+            skipped_tests: Vec::new(),
+            entry: None,
+        };
+
+        let summary = summarise(&program);
+        assert!(
+            summary.get(FuncId(0)).param(0).shared_with_result,
+            "parameter 0 kept on the else branch must still be tracked"
+        );
+        assert!(
+            summary.get(FuncId(0)).param(1).shared_with_result,
+            "parameter 1 assigned on the then branch must still be tracked"
+        );
     }
 }
