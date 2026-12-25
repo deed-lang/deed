@@ -726,6 +726,28 @@ fn an_escape_that_runs_into_the_end_of_the_string_is_closed_for_you() {
 }
 
 #[test]
+fn an_escape_that_runs_into_crlf_is_closed_for_you() {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.deed", "\"\\u{41\r\n");
+    let lexed = tokenize(file, "\"\\u{41\r\n");
+    let diagnostic = lexed
+        .diagnostics
+        .iter()
+        .find(|d| d.code == deed_lexer::codes::UNKNOWN_ESCAPE)
+        .expect("should report the unclosed unicode escape");
+    let text = render_human(&sources, diagnostic);
+    assert!(
+        text.contains("unicode escape is missing its closing `}`"),
+        "{text}"
+    );
+    assert!(!text.contains("not a hexadecimal digit"), "{text}");
+
+    let fix = diagnostic.fix.as_ref().expect("should offer a fix");
+    assert_eq!(fix.edits[0].replacement, "}");
+    assert_eq!(fix.applicability, Applicability::MachineApplicable);
+}
+
+#[test]
 fn an_escape_stopped_by_a_stray_character_names_the_character() {
     let text = message(r#""\u{4G}""#);
     assert!(
