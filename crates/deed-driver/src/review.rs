@@ -387,11 +387,12 @@ fn snapshot(checks: &[Checked]) -> BTreeMap<(String, String), DeclarationSnapsho
                 .extend(export.row.iter().cloned());
         }
         for item in &checked.module.items {
-            let Item::Function(function) = item else {
-                continue;
+            let (name, item_span) = match item {
+                Item::Function(function) => (&function.sig.name.name, function.span),
+                Item::Handler(handler) => (&handler.name.name, handler.span),
+                _ => continue,
             };
-            let name = function.sig.name.name.clone();
-            let snapshot = out.entry((module.clone(), name)).or_default();
+            let snapshot = out.entry((module.clone(), name.clone())).or_default();
 
             let mut occurrences: HashMap<&str, usize> = HashMap::new();
             for ObligationReport {
@@ -401,7 +402,7 @@ fn snapshot(checks: &[Checked]) -> BTreeMap<(String, String), DeclarationSnapsho
                 ..
             } in &checked.obligations
             {
-                if !function.span.contains_span(*span) {
+                if !item_span.contains_span(*span) {
                     continue;
                 }
                 let occurrence = occurrences.entry(subject).or_default();
