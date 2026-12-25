@@ -164,7 +164,7 @@ pub(super) fn call_site(before: &str) -> Option<(u32, usize)> {
                 }
             }
             b'/' if bytes.get(at + 1) == Some(&b'/') => {
-                while at < bytes.len() && bytes[at] != b'\n' {
+                while at < bytes.len() && bytes[at] != b'\n' && bytes[at] != b'\r' {
                     at += 1;
                 }
                 continue;
@@ -378,3 +378,16 @@ pub(super) const ENUM_MEMBER: i64 = 20;
 pub(super) const STRUCT: i64 = 22;
 
 pub(super) const TYPE_PARAMETER: i64 = 25;
+
+#[cfg(test)]
+mod tests {
+    use super::call_site;
+
+    #[test]
+    fn call_site_stops_line_comment_at_cr() {
+        let before = "// note\rcall(1, ";
+        let (offset, arg) = call_site(before).expect("call after CR comment");
+        assert_eq!(arg, 1);
+        assert_eq!(offset as usize, before.find('(').unwrap() - 1);
+    }
+}
