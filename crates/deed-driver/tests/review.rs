@@ -293,6 +293,43 @@ fn reordering_the_same_subject_does_not_invent_a_change() {
 }
 
 #[test]
+fn handler_obligations_are_tracked_in_review_receipts() {
+    let mut before_sources = SourceMap::new();
+    let before = checked(
+        &mut before_sources,
+        "before.deed",
+        "module review/sample\n\n\
+         type Positive = Int where value > 0\n\n\
+         effect Supply {\n\
+             fn get(n: Positive) -> Positive\n\
+         }\n\n\
+         handler Keep implements Supply {\n\
+             fn get(n) -> Positive { n + 1 }\n\
+         }\n",
+    );
+    let mut after_sources = SourceMap::new();
+    let after = checked(
+        &mut after_sources,
+        "after.deed",
+        "module review/sample\n\n\
+         type Positive = Int where value > 0\n\n\
+         effect Supply {\n\
+             fn get(n: Positive) -> Positive\n\
+         }\n\n\
+         handler Keep implements Supply {\n\
+             fn get(n) -> Positive { n - 1 }\n\
+         }\n",
+    );
+
+    let receipt = ReviewReceipt::between(&[before], &[after]);
+    assert_eq!(receipt.tier_regressions.len(), 1, "{receipt:?}");
+    assert_eq!(receipt.tier_regressions[0].declaration, "Keep");
+    assert_eq!(receipt.tier_regressions[0].subject, "Positive");
+    assert_eq!(receipt.tier_regressions[0].before, Tier::Proven);
+    assert_eq!(receipt.tier_regressions[0].after, Tier::Guarded);
+}
+
+#[test]
 fn adding_guarded_beside_proven_does_not_weaken_the_proven_one() {
     let mut before_sources = SourceMap::new();
     let before = checked(
