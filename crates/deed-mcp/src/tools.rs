@@ -294,6 +294,9 @@ fn policy_of(arguments: &Json) -> Result<(ReviewPolicy, bool), Failure> {
     let Some(raw) = arguments.get("policy") else {
         return Ok((ReviewPolicy::default(), false));
     };
+    if matches!(raw, Json::Null) {
+        return Ok((ReviewPolicy::default(), false));
+    }
     let Json::Object(fields) = raw else {
         return Err(invalid("`deed_review` needs `policy` as an object"));
     };
@@ -393,4 +396,17 @@ fn text_result(text: &str) -> Json {
             ("text", Json::string(text)),
         ])]),
     )])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::policy_of;
+    use deed_lsp::Json;
+
+    #[test]
+    fn null_optional_policy_is_treated_as_omitted() {
+        let arguments = Json::object(vec![("policy", Json::Null)]);
+        let (_, was_given) = policy_of(&arguments).expect("null policy should be allowed");
+        assert!(!was_given);
+    }
 }
