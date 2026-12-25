@@ -207,7 +207,7 @@ pub(super) fn call_site(before: &str) -> Option<(u32, usize)> {
         return None;
     }
 
-    Some((name_end as u32 - 1, commas))
+    Some(((name_end - last.len_utf8()) as u32, commas))
 }
 
 /// The end of the expression a `.` was typed after.
@@ -224,7 +224,7 @@ pub(super) fn receiver_of(before: &str) -> Option<u32> {
     if !last.is_alphanumeric() && last != '_' && last != ')' && last != ']' && last != '?' {
         return None;
     }
-    Some(dot.len() as u32 - 1)
+    Some((dot.len() - last.len_utf8()) as u32)
 }
 
 /// The module path of a `use` line the cursor is inside the braces of.
@@ -378,3 +378,28 @@ pub(super) const ENUM_MEMBER: i64 = 20;
 pub(super) const STRUCT: i64 = 22;
 
 pub(super) const TYPE_PARAMETER: i64 = 25;
+
+#[cfg(test)]
+mod tests {
+    use super::{call_site, receiver_of};
+
+    #[test]
+    fn call_site_points_at_start_of_trailing_non_ascii_character() {
+        let before = "gün(";
+        let (offset, arg) = call_site(before).expect("call site");
+        assert_eq!(arg, 0);
+        assert_eq!(offset as usize, before.find('n').unwrap());
+
+        let before = "değerç(";
+        let (offset, arg) = call_site(before).expect("call site");
+        assert_eq!(arg, 0);
+        assert_eq!(offset as usize, before.rfind('ç').unwrap());
+    }
+
+    #[test]
+    fn receiver_of_points_at_start_of_trailing_non_ascii_character() {
+        let before = "öğ.";
+        let offset = receiver_of(before).expect("receiver offset");
+        assert_eq!(offset as usize, before.rfind('ğ').unwrap());
+    }
+}
