@@ -722,7 +722,7 @@ impl<'a> Lexer<'a> {
                     "there is no codepoint here yet either, so `}` alone would not finish it",
                 );
             } else {
-                let ran_to_the_end = matches!(stopped, None | Some('\n') | Some('"'));
+                let ran_to_the_end = matches!(stopped, None | Some('\n') | Some('\r') | Some('"'));
                 let applicability = if ran_to_the_end {
                     Applicability::MachineApplicable
                 } else {

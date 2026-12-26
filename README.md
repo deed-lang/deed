@@ -157,7 +157,8 @@ capability: a program arrives as text, the answer leaves as text, and a program
 whose row reaches a file is refused before it runs.
 Its official Registry name is `mcp-name: io.github.deed-lang/deed`.
 [how-to/let-an-agent-use-the-compiler.md](how-to/let-an-agent-use-the-compiler.md)
-has the tool reference and the one line worth reading.
+has the tool reference and the one line worth reading. If your agent loads
+skills, point it at [skills/deed/SKILL.md](skills/deed/SKILL.md).
 
 ## Every agent patch comes with a receipt
 
