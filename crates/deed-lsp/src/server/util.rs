@@ -164,9 +164,14 @@ pub(super) fn call_site(before: &str) -> Option<(u32, usize)> {
                 }
             }
             b'/' if bytes.get(at + 1) == Some(&b'/') => {
-                while at < bytes.len() && bytes[at] != b'\n' {
-                    at += 1;
-                }
+                let comment = &bytes[at + 2..];
+                at = match comment
+                    .iter()
+                    .position(|&byte| matches!(byte, b'\n' | b'\r'))
+                {
+                    Some(offset) => at + 2 + offset,
+                    None => bytes.len(),
+                };
                 continue;
             }
             // Block comments nest, and a bracket, quote or comma inside one
@@ -378,3 +383,62 @@ pub(super) const ENUM_MEMBER: i64 = 20;
 pub(super) const STRUCT: i64 = 22;
 
 pub(super) const TYPE_PARAMETER: i64 = 25;
+
+#[cfg(test)]
+mod tests {
+    use super::call_site;
+
+    #[test]
+    fn call_site_stops_line_comment_at_cr() {
+        let before = "// note\rcall(1, ";
+        let (offset, arg) = call_site(before).expect("call after CR comment");
+        assert_eq!(arg, 1);
+        assert_eq!(offset as usize, before.find('(').unwrap() - 1);
+    }
+
+    #[test]
+    fn call_site_skips_line_comments_to_lf_or_cr() {
+        for before in [
+            "// note\ncall(1, ",
+            "// note\rcall(1, ",
+            "// note\r\ncall(1, ",
+        ] {
+            let (offset, arg) = call_site(before).expect("call after comment");
+            assert_eq!(arg, 1, "{before:?}");
+            assert_eq!(offset as usize, before.find('(').unwrap() - 1, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn call_site_ignores_syntax_inside_line_comments() {
+        for before in [
+            "// fake(\n",
+            "// fake(\r",
+            "// fake(",
+            "// fake(,)\r",
+            "// fake(\nreal(",
+            "// fake(\rreal(",
+            "some_long_name(//x\r)",
+            "some_long_name(//x\n)",
+        ] {
+            let found = call_site(before);
+            if before.ends_with("real(") {
+                assert_eq!(found.expect("call after comment").1, 0, "{before:?}");
+            } else {
+                assert_eq!(found, None, "{before:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn call_site_resumes_at_the_right_place_after_a_long_comment() {
+        for before in [
+            "// a long comment\rx(",
+            "// a long comment\nx(",
+            "a_long_prefix(// a long comment\rx(",
+        ] {
+            let (offset, _) = call_site(before).expect("call after comment");
+            assert_eq!(offset as usize, before.rfind('x').unwrap(), "{before:?}");
+        }
+    }
+}
