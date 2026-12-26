@@ -257,8 +257,16 @@ impl<'a> Walk<'a> {
             Stmt::While { condition, body } => {
                 // Iterate to a fixed point while joining each pass with the
                 // incoming slots, so chains longer than two assignments and
-                // values kept from before the loop are both preserved.
-                loop {
+                // values kept from before the loop are both preserved. A pass
+                // carries an origin along one assignment edge, so one pass per
+                // local and parameter plus one to notice nothing moved bounds
+                // the loop without depending on the comparison below alone.
+                let rounds = self
+                    .function
+                    .locals
+                    .len()
+                    .saturating_add(self.function.params.len());
+                for _ in 0..=rounds {
                     let before = self.slots.clone();
                     self.expr(condition);
                     for stmt in body {
