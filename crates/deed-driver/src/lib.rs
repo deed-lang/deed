@@ -85,32 +85,6 @@ mod clock {
     }
 }
 
-/// A clock that always answers zero is not a clock, and the numbers it feeds
-/// are only ever printed, so nothing else in the crate would notice.
-///
-/// This runs on the host, the only target the tests run on and the only one
-/// where an answer of zero would be wrong. The branch above is checked by
-/// loading the artifact and calling it, in `crates/deed-wasm/smoke.mjs`.
-#[cfg(test)]
-mod clock_tests {
-    use std::hint::black_box;
-    use std::time::Duration;
-
-    #[test]
-    fn the_clock_measures_something() {
-        let start = super::clock::started();
-        let mut sum = 0u64;
-        for i in 0..500_000u64 {
-            sum = sum.wrapping_add(black_box(i));
-        }
-        black_box(sum);
-        assert!(
-            super::clock::since(start) > Duration::ZERO,
-            "half a million additions took no time at all, so this is not reading a clock",
-        );
-    }
-}
-
 use deed_ast::{Expr, Item, Module, Outcome, children};
 use deed_diagnostics::{Diagnostic, FileId, Severity, SourceMap, Span};
 use deed_effects::Effects;
@@ -662,4 +636,30 @@ pub fn check_text(
 ) -> Checked {
     let file = sources.add(name, text);
     check(sources, file)
+}
+
+/// A clock that always answers zero is not a clock, and the numbers it feeds
+/// are only ever printed, so nothing else in the crate would notice.
+///
+/// This runs on the host, the only target the tests run on and the only one
+/// where an answer of zero would be wrong. The branch above is checked by
+/// loading the artifact and calling it, in `crates/deed-wasm/smoke.mjs`.
+#[cfg(test)]
+mod clock_tests {
+    use std::hint::black_box;
+    use std::time::Duration;
+
+    #[test]
+    fn the_clock_measures_something() {
+        let start = super::clock::started();
+        let mut sum = 0u64;
+        for i in 0..500_000u64 {
+            sum = sum.wrapping_add(black_box(i));
+        }
+        black_box(sum);
+        assert!(
+            super::clock::since(start) > Duration::ZERO,
+            "half a million additions took no time at all, so this is not reading a clock",
+        );
+    }
 }
