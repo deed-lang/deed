@@ -130,10 +130,11 @@ fn parse(text: &str) -> Result<Vec<Entry>, String> {
             digest[j] =
                 u8::from_str_radix(pair, 16).map_err(|_| format!("line {}: invalid hex", i + 2))?;
         }
-        entries.push(Entry {
-            digest,
-            path: rest.to_string(),
-        });
+        let path = rest.to_string();
+        if entries.iter().any(|existing: &Entry| existing.path == path) {
+            return Err(format!("line {}: duplicate entry for `{path}`", i + 2));
+        }
+        entries.push(Entry { digest, path });
     }
     Ok(entries)
 }
@@ -347,6 +348,14 @@ mod tests {
         let text = format!("{HEADER}\nsha256:+a{}  x.deed\n", "0".repeat(62));
         let err = parse(&text).unwrap_err();
         assert!(err.contains("64 hex digits"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_paths_are_rejected() {
+        let digest = hex(&sha256(b"a"));
+        let text = format!("{HEADER}\nsha256:{digest}  x.deed\nsha256:{digest}  x.deed\n");
+        let err = parse(&text).unwrap_err();
+        assert!(err.contains("duplicate entry"), "{err}");
     }
 
     #[test]
