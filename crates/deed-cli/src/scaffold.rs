@@ -63,7 +63,40 @@ pub fn check_name(name: &str) -> Result<(), String> {
             "`{name}` contains `{bad}`, and a name here is lowercase letters, digits and `_`"
         ));
     }
+    if is_windows_device_name(name) {
+        return Err(format!(
+            "`{name}` is a reserved device name on Windows, so `{name}.deed` cannot be created there: pick another word"
+        ));
+    }
     Ok(())
+}
+
+fn is_windows_device_name(name: &str) -> bool {
+    matches!(
+        name,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }
 
 fn acceptable(c: char) -> bool {
@@ -163,6 +196,16 @@ mod tests {
     #[test]
     fn an_ordinary_name_is_accepted() {
         assert!(check_name("greeter_2").is_ok());
+    }
+
+    #[test]
+    fn windows_reserved_device_names_are_rejected() {
+        for reserved in ["con", "prn", "aux", "nul", "com1", "lpt9"] {
+            let message = check_name(reserved).unwrap_err();
+            assert!(message.contains("reserved device name"), "{message}");
+        }
+        assert!(check_name("console").is_ok());
+        assert!(check_name("com10").is_ok());
     }
 
     /// The program half is always `main.deed` with `module main`. A library
