@@ -978,3 +978,32 @@ pub(super) fn lower_ty(ty: &CheckedTy, span: Span) -> Result<Ty, Unlowered> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An unknown name is refused by the arm that names it, not handed to
+    /// `instantiate_nominal` to refuse with a generic spelling: the two
+    /// refusals differ in what they call the type.
+    #[test]
+    fn an_unknown_type_name_is_refused_as_the_type_it_is() {
+        let span = Span::new(0, 3);
+        let ty = ast::Type::Named {
+            name: ast::Ident::new("Foo", span),
+            args: Vec::new(),
+            span,
+        };
+        let mut shapes = Vec::new();
+        let refused = written(
+            &ty,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut shapes,
+        )
+        .expect_err("an undeclared type cannot be lowered");
+        assert_eq!(refused.what, "the type `Foo`");
+    }
+}
