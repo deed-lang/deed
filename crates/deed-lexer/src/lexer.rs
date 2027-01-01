@@ -589,6 +589,18 @@ impl<'a> Lexer<'a> {
 
     fn unterminated_string(&mut self, start: usize, reached: &str) {
         let span = Span::new(start as u32, self.pos as u32);
+        // A trailing unpaired backslash would escape the closing quote this
+        // fix inserts, leaving the string unterminated. Insert an escaped
+        // backslash and the quote together so the string ends with the
+        // backslash that was written.
+        let trailing_backslash = self.src[..self.pos]
+            .bytes()
+            .rev()
+            .take_while(|&byte| byte == b'\\')
+            .count()
+            % 2
+            == 1;
+        let closing = if trailing_backslash { "\\\"" } else { "\"" };
         self.emit(
             Diagnostic::error(
                 codes::UNTERMINATED_STRING,
@@ -601,7 +613,7 @@ impl<'a> Lexer<'a> {
             .with_fix(
                 "add a closing quote",
                 Span::at(self.pos as u32),
-                "\"",
+                closing,
                 Applicability::MachineApplicable,
             ),
         );
