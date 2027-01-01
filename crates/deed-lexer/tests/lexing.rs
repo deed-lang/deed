@@ -355,6 +355,36 @@ fn an_unterminated_string_suggests_a_closing_quote() {
 }
 
 #[test]
+fn a_closing_quote_after_a_trailing_backslash_is_not_escaped() {
+    for (source, replacement, value) in [
+        ("\"C:\\", "\\\"", "C:\\"),
+        ("\"C:\\\\", "\"", "C:\\"),
+        ("\"oops\\\nlet b = 1", "\\\"", "oops\\"),
+    ] {
+        let (_, lexed) = lex(source);
+        assert_eq!(
+            codes_of(&lexed.diagnostics),
+            vec![codes::UNTERMINATED_STRING],
+            "{source:?}"
+        );
+        let fix = lexed.diagnostics[0].fix.as_ref().expect("a fix");
+        assert_eq!(fix.edits[0].replacement, replacement, "{source:?}");
+
+        let mut edited = source.to_string();
+        for edit in fix.edits.iter().rev() {
+            edited.replace_range(edit.span.as_range(), &edit.replacement);
+        }
+        let (_, again) = lex(&edited);
+        assert!(
+            !again.has_errors(),
+            "`{edited}` still has {:?}",
+            codes_of(&again.diagnostics)
+        );
+        assert_eq!(again.tokens[0].kind, TokenKind::Str(value.to_string()));
+    }
+}
+
+#[test]
 fn an_unknown_escape_is_reported_but_lexing_continues() {
     let (_, lexed) = lex(r#""a\qb" rest"#);
     assert_eq!(codes_of(&lexed.diagnostics), vec![codes::UNKNOWN_ESCAPE]);
