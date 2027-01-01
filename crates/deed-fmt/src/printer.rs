@@ -148,6 +148,20 @@ impl Printer<'_> {
         self.comments_before(u32::MAX);
     }
 
+    /// Where the comment cursor is, so a speculative render can be undone.
+    ///
+    /// Trying a call, list or struct literal on one line renders its children
+    /// first to measure them. A child that breaks over several lines consumes
+    /// the comments inside it while rendering, and throwing that first answer
+    /// away without rewinding the cursor loses them for good.
+    fn mark(&self) -> (usize, u32) {
+        (self.next_trivia, self.last_end)
+    }
+
+    fn rewind(&mut self, mark: (usize, u32)) {
+        (self.next_trivia, self.last_end) = mark;
+    }
+
     fn on_same_line_as_previous(&self, start: u32) -> bool {
         let from = self.last_end as usize;
         let to = start as usize;
@@ -656,11 +670,13 @@ impl Printer<'_> {
                     let arg = self.with_prefix(callee.chars().count() + 1, &args[0]);
                     return format!("{callee}({arg})");
                 }
+                let mark = self.mark();
                 let rendered: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
                 let one_line = format!("{callee}({})", rendered.join(", "));
                 if self.fits(&one_line) {
                     return one_line;
                 }
+                self.rewind(mark);
                 self.broken(&format!("{callee}("), args, ")", |me, arg| me.expr(arg))
             }
 
@@ -668,16 +684,19 @@ impl Printer<'_> {
                 if elements.is_empty() {
                     return "[]".to_string();
                 }
+                let mark = self.mark();
                 let rendered: Vec<String> = elements.iter().map(|e| self.expr(e)).collect();
                 let one_line = format!("[{}]", rendered.join(", "));
                 if self.fits(&one_line) {
                     return one_line;
                 }
+                self.rewind(mark);
                 self.broken("[", elements, "]", |me, element| me.expr(element))
             }
 
             Expr::StructLit { path, fields, .. } => {
                 let path = self.postfix_base(path);
+                let mark = self.mark();
                 let rendered: Vec<String> =
                     fields.iter().map(|field| self.field_init(field)).collect();
                 if rendered.is_empty() {
@@ -687,6 +706,7 @@ impl Printer<'_> {
                 if self.fits(&one_line) {
                     return one_line;
                 }
+                self.rewind(mark);
                 self.broken(&format!("{path} {{"), fields, "}", |me, field| {
                     me.field_init(field)
                 })
