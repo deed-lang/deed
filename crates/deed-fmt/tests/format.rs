@@ -462,6 +462,30 @@ fn a_comment_after_an_opening_brace_survives_a_second_pass_in_every_declaration(
     }
 }
 
+/// A comment-only block nested in singletons decides "does not fit" at every
+/// level, because it always breaks over lines. Measuring a level by rendering
+/// its child and then rendering it again for the broken layout doubles the
+/// work per level, so 24 levels rendered the innermost block millions of
+/// times. The layout is now decided without rendering the subtree, and each
+/// level renders once.
+#[test]
+fn a_comment_inside_deeply_nested_lists_survives_without_rerendering() {
+    let depth = 24;
+    let mut source = String::from("module a\n\nfn f() -> Int {\n    ");
+    for _ in 0..depth {
+        source.push('[');
+    }
+    source.push_str("{ // keep\n}");
+    for _ in 0..depth {
+        source.push(']');
+    }
+    source.push_str("\n}\n");
+
+    let once = fmt(&source);
+    assert!(once.contains("// keep"), "the comment was lost:\n{once}");
+    assert_eq!(fmt(&once), once, "changed on a second pass:\n{once}");
+}
+
 #[test]
 fn formatting_does_not_change_what_the_program_means() {
     // The tree after formatting has to be the tree before it. A formatter that

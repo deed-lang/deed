@@ -670,13 +670,22 @@ impl Printer<'_> {
                     let arg = self.with_prefix(callee.chars().count() + 1, &args[0]);
                     return format!("{callee}({arg})");
                 }
-                let mark = self.mark();
-                let rendered: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
-                let one_line = format!("{callee}({})", rendered.join(", "));
-                if self.fits(&one_line) {
-                    return one_line;
+                // A child that cannot fit on this line is not rendered to find
+                // that out: rendering it for the probe and again for the
+                // broken layout doubles the work at every nesting level.
+                let predicted = self
+                    .joined_width(args)
+                    .map(|joined| capped_add(callee.chars().count() + 2, joined));
+                let inline = predicted.is_some_and(|width| self.fits_width(width));
+                if inline {
+                    let mark = self.mark();
+                    let rendered: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
+                    let one_line = format!("{callee}({})", rendered.join(", "));
+                    if self.fits(&one_line) {
+                        return one_line;
+                    }
+                    self.rewind(mark);
                 }
-                self.rewind(mark);
                 self.broken(&format!("{callee}("), args, ")", |me, arg| me.expr(arg))
             }
 
@@ -684,29 +693,41 @@ impl Printer<'_> {
                 if elements.is_empty() {
                     return "[]".to_string();
                 }
-                let mark = self.mark();
-                let rendered: Vec<String> = elements.iter().map(|e| self.expr(e)).collect();
-                let one_line = format!("[{}]", rendered.join(", "));
-                if self.fits(&one_line) {
-                    return one_line;
+                let predicted = self
+                    .joined_width(elements)
+                    .map(|joined| capped_add(2, joined));
+                let inline = predicted.is_some_and(|width| self.fits_width(width));
+                if inline {
+                    let mark = self.mark();
+                    let rendered: Vec<String> = elements.iter().map(|e| self.expr(e)).collect();
+                    let one_line = format!("[{}]", rendered.join(", "));
+                    if self.fits(&one_line) {
+                        return one_line;
+                    }
+                    self.rewind(mark);
                 }
-                self.rewind(mark);
                 self.broken("[", elements, "]", |me, element| me.expr(element))
             }
 
             Expr::StructLit { path, fields, .. } => {
                 let path = self.postfix_base(path);
-                let mark = self.mark();
-                let rendered: Vec<String> =
-                    fields.iter().map(|field| self.field_init(field)).collect();
-                if rendered.is_empty() {
+                if fields.is_empty() {
                     return format!("{path} {{}}");
                 }
-                let one_line = format!("{path} {{ {} }}", rendered.join(", "));
-                if self.fits(&one_line) {
-                    return one_line;
+                let predicted = self
+                    .fields_width(fields)
+                    .map(|joined| capped_add(capped_add(path.chars().count() + 3, joined), 2));
+                let inline = predicted.is_some_and(|width| self.fits_width(width));
+                if inline {
+                    let mark = self.mark();
+                    let rendered: Vec<String> =
+                        fields.iter().map(|field| self.field_init(field)).collect();
+                    let one_line = format!("{path} {{ {} }}", rendered.join(", "));
+                    if self.fits(&one_line) {
+                        return one_line;
+                    }
+                    self.rewind(mark);
                 }
-                self.rewind(mark);
                 self.broken(&format!("{path} {{"), fields, "}", |me, field| {
                     me.field_init(field)
                 })
@@ -1002,7 +1023,211 @@ impl Printer<'_> {
         if text.contains('\n') {
             return false;
         }
-        self.indent * INDENT.len() + self.pending + text.chars().count() <= WIDTH
+        self.fits_width(text.chars().count())
+    }
+
+    /// Whether a fragment of `width` columns fits on the current line.
+    fn fits_width(&self, width: usize) -> bool {
+        self.indent * INDENT.len() + self.pending + width <= WIDTH
+    }
+
+    /// How wide `expr` renders on one line, or `None` when it cannot.
+    ///
+    /// The layout probe for a call, list or struct literal used to render
+    /// every child to measure it and then render the ones that did not fit a
+    /// second time at the deeper indent. A child whose answer is already
+    /// known -- it breaks over several lines, or the line is already too
+    /// wide -- gave up that second rendering at every nesting level, which
+    /// is exponential work for nested singletons. Measuring without
+    /// rendering keeps the comment cursor where the chosen layout needs it
+    /// and renders each subtree once. Widths are capped just past the line
+    /// limit: past it, only "too wide" matters.
+    fn expr_width(&mut self, expr: &Expr) -> Option<usize> {
+        match expr {
+            Expr::Int { value, .. } => Some(value.to_string().chars().count()),
+            Expr::Str { value, .. } => {
+                let mut width = 2;
+                for c in value.chars() {
+                    let escaped = matches!(c, '"' | '\\' | '\n' | '\t' | '\r' | '\0');
+                    width = capped_add(width, if escaped { 2 } else { 1 });
+                }
+                Some(width)
+            }
+            Expr::Bool { value, .. } => Some(value.to_string().chars().count()),
+            Expr::Unit(_) => Some(2),
+            Expr::Ident(ident) => Some(ident.name.chars().count()),
+            Expr::Field { receiver, name, .. } => {
+                let width = capped_add(self.postfix_width(receiver)?, 1);
+                Some(capped_add(width, name.name.chars().count()))
+            }
+            Expr::Call { callee, args, .. } => {
+                let width = capped_add(self.postfix_width(callee)?, 2);
+                Some(capped_add(width, self.joined_width(args)?))
+            }
+            Expr::List { elements, .. } => Some(capped_add(2, self.joined_width(elements)?)),
+            Expr::StructLit { path, fields, .. } => {
+                let width = capped_add(self.postfix_width(path)?, 3);
+                if fields.is_empty() {
+                    Some(width)
+                } else {
+                    Some(capped_add(capped_add(width, self.fields_width(fields)?), 2))
+                }
+            }
+            Expr::Unary { operand, .. } => {
+                let inner = self.expr_width(operand)?;
+                let inner = if matches!(operand.as_ref(), Expr::Binary { .. } | Expr::Try { .. }) {
+                    capped_add(inner, 2)
+                } else {
+                    inner
+                };
+                Some(capped_add(1, inner))
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let width = self.operand_width(lhs, *op, false)?;
+                let width = capped_add(width, 1 + op.as_str().len() + 1);
+                Some(capped_add(width, self.operand_width(rhs, *op, true)?))
+            }
+            Expr::Try { operand, .. } => Some(capped_add(self.postfix_width(operand)?, 1)),
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                let mut width = capped_add(3, self.expr_width(condition)?);
+                width = capped_add(width, 1);
+                width = capped_add(width, self.block_width(then_branch)?);
+                if let Some(otherwise) = else_branch {
+                    width = capped_add(width, 6);
+                    width = capped_add(width, self.expr_width(otherwise)?);
+                }
+                Some(width)
+            }
+            // A match always opens its arms on the following lines.
+            Expr::Match { .. } => None,
+            Expr::For {
+                binder,
+                index,
+                iterable,
+                accumulator,
+                keep,
+                body,
+                ..
+            } => {
+                let mut width = capped_add(4, binder.name.chars().count());
+                if let Some(index) = index {
+                    width = capped_add(width, capped_add(4, index.name.chars().count()));
+                }
+                width = capped_add(width, capped_add(4, self.expr_width(iterable)?));
+                if let Some(accumulator) = accumulator {
+                    width = capped_add(width, 6 + accumulator.name.name.chars().count());
+                    width = capped_add(width, capped_add(3, self.expr_width(&accumulator.init)?));
+                }
+                if let Some(keep) = keep {
+                    width = capped_add(width, capped_add(7, self.expr_width(keep)?));
+                }
+                width = capped_add(width, 1);
+                Some(capped_add(width, self.block_width(body)?))
+            }
+            Expr::Block(block) => self.block_width(block),
+            Expr::Closure { params, body, .. } => {
+                let mut width = 2;
+                for (at, param) in params.iter().enumerate() {
+                    if at > 0 {
+                        width = capped_add(width, 2);
+                    }
+                    width = capped_add(width, self.param(param).chars().count());
+                }
+                width = capped_add(width, 1);
+                Some(capped_add(width, self.expr_width(body)?))
+            }
+            Expr::Old { expr, .. } => {
+                let width = capped_add(4, self.expr_width(expr)?);
+                Some(capped_add(width, 1))
+            }
+            Expr::Unchanged { effect, .. } => {
+                let width = capped_add(10, effect_ref(effect).chars().count());
+                Some(capped_add(width, 1))
+            }
+            Expr::With { handlers, body, .. } => {
+                let width = capped_add(5, self.joined_width(handlers)?);
+                let width = capped_add(width, 1);
+                Some(capped_add(width, self.block_width(body)?))
+            }
+            Expr::Error(_) => Some(0),
+        }
+    }
+
+    /// The width of a block that renders as `{}` on one line.
+    fn block_width(&self, block: &Block) -> Option<usize> {
+        if block.stmts.is_empty()
+            && block.tail.is_none()
+            && !self.has_comments_before(block.span.end)
+        {
+            Some(2)
+        } else {
+            None
+        }
+    }
+
+    /// The width of an expression used as a postfix receiver.
+    fn postfix_width(&mut self, expr: &Expr) -> Option<usize> {
+        let width = self.expr_width(expr)?;
+        let parenthesised = matches!(
+            expr,
+            Expr::Binary { .. }
+                | Expr::Unary { .. }
+                | Expr::If { .. }
+                | Expr::Match { .. }
+                | Expr::With { .. }
+                | Expr::Closure { .. }
+        );
+        Some(if parenthesised {
+            capped_add(width, 2)
+        } else {
+            width
+        })
+    }
+
+    /// The width of a child of a binary operator.
+    fn operand_width(&mut self, expr: &Expr, parent: BinaryOp, is_right: bool) -> Option<usize> {
+        let width = self.expr_width(expr)?;
+        let needs = match expr {
+            Expr::Binary { op, .. } => {
+                precedence(*op) < precedence(parent)
+                    || (precedence(*op) == precedence(parent) && is_right)
+            }
+            Expr::If { .. } | Expr::Match { .. } | Expr::With { .. } | Expr::Closure { .. } => true,
+            _ => false,
+        };
+        Some(if needs { capped_add(width, 2) } else { width })
+    }
+
+    /// The width of expressions joined with `, `, as a call or list writes them.
+    fn joined_width(&mut self, items: &[Expr]) -> Option<usize> {
+        let mut width = 0;
+        for (at, item) in items.iter().enumerate() {
+            if at > 0 {
+                width = capped_add(width, 2);
+            }
+            width = capped_add(width, self.expr_width(item)?);
+        }
+        Some(width)
+    }
+
+    /// The width of struct fields joined with `, `.
+    fn fields_width(&mut self, fields: &[FieldInit]) -> Option<usize> {
+        let mut width = 0;
+        for (at, field) in fields.iter().enumerate() {
+            if at > 0 {
+                width = capped_add(width, 2);
+            }
+            width = capped_add(width, field.name.name.chars().count());
+            if let Some(value) = &field.value {
+                width = capped_add(width, capped_add(2, self.expr_width(value)?));
+            }
+        }
+        Some(width)
     }
 
     /// Renders `expr` knowing that `prefix` is already on the line.
@@ -1088,6 +1313,12 @@ impl Printer<'_> {
             None => field.name.name.clone(),
         }
     }
+}
+
+/// Adds widths, stopping just past the line limit, where only "too wide"
+/// still matters and counting further would only grow the number.
+fn capped_add(left: usize, right: usize) -> usize {
+    left.saturating_add(right).min(WIDTH + 1)
 }
 
 /// Appends a blank line, and never two.
