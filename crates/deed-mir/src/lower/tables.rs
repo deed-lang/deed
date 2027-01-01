@@ -884,10 +884,9 @@ pub(super) fn written(
                     // question about its representation.
                     // See `design/04-capabilities.md`.
                     ("System" | "Console" | "Clock" | "Dir" | "Net", 0) => Ty::Capability,
-                    (other, _) if args.is_empty() => match layouts.get(other) {
-                        Some(id) => Ty::Aggregate(*id),
-                        None => return Err(unlowered(&format!("the type `{other}`"), *span)),
-                    },
+                    // A declared record or choice, generic or not:
+                    // instantiate_nominal finds the layout a non-generic one
+                    // already has, so there is no second path to it here.
                     (other, _) if nominals.contains_key(other) => {
                         let actuals = args
                             .iter()
@@ -898,7 +897,12 @@ pub(super) fn written(
                         )?)
                     }
                     (other, _) => {
-                        return Err(unlowered(&format!("the generic type `{other}`"), *span));
+                        let what = if args.is_empty() {
+                            format!("the type `{other}`")
+                        } else {
+                            format!("the generic type `{other}`")
+                        };
+                        return Err(unlowered(&what, *span));
                     }
                 }
             }
