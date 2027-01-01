@@ -4,7 +4,7 @@ contact_links:
     url: https://github.com/deed-lang/deed/issues/1
     about: What is built, what is not, and the four questions that are actually open.
   - name: Read this before a feature request
-    url: https://github.com/deed-lang/deed/blob/main/CONTRIBUTING.md
+    url: https://github.com/deed-lang/deed/blob/main/.github/CONTRIBUTING.md
     about: >
       The specification has a size budget, so a feature is a cost before it is a benefit.
       Open one anyway if you think the trade is worth it, but say what it buys.

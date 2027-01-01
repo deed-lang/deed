@@ -530,7 +530,7 @@ fn the_odd_operation_is_odd_among_however_many_there_are() {
 /// The security policy repeats the operation list as part of the boundary.
 #[test]
 fn the_security_policy_lists_the_io_operations_that_exist() {
-    let security = read("SECURITY.md");
+    let security = read(".github/SECURITY.md");
     let sentence = between(
         &security,
         "The interpreter and backend expose one built-in effect, `Io`, with ",
@@ -549,7 +549,7 @@ fn the_security_policy_lists_the_io_operations_that_exist() {
 /// unheld list does.
 #[test]
 fn the_security_policy_lists_the_modules_that_ship() {
-    let security = read("SECURITY.md");
+    let security = read(".github/SECURITY.md");
     let sentence = between(
         &security,
         "Embedded std modules (",
@@ -584,7 +584,7 @@ fn the_security_policy_does_not_say_nothing_has_shipped() {
         "the changelog should name released versions"
     );
 
-    let security = read("SECURITY.md");
+    let security = read(".github/SECURITY.md");
     for wrong in ["no releases", "0.0.0", "no users"] {
         assert!(
             !security.contains(wrong),

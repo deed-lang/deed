@@ -5,7 +5,7 @@ you expect.
 
 ## What helps most
 
-**Attack the design.** The documents in [`design/`](design/) are the actual product at this
+**Attack the design.** The documents in [`design/`](../design/) are the actual product at this
 stage. If something does not hold up, saying so is worth more than any amount of code.
 
 The claims most likely to be wrong, in order:
@@ -14,10 +14,10 @@ The claims most likely to be wrong, in order:
    carry everything you need to verify a body. If you can write a realistic program where
    that falls apart, that is the most valuable thing you could contribute.
 2. **Effect ergonomics.** Every effect system before this one died on annotation burden. If
-   the design in [03-effects.md](design/03-effects.md) drowns real code in rows, it dies the
+   the design in [03-effects.md](../design/03-effects.md) drowns real code in rows, it dies the
    same way.
 3. **Capability plumbing.** Threading capabilities through deep call stacks has been tried
-   and people hated it. [04-capabilities.md](design/04-capabilities.md) has no answer yet.
+   and people hated it. [04-capabilities.md](../design/04-capabilities.md) has no answer yet.
 4. **Contracts being as easy to get wrong as implementations.** If that is true, reviewing
    the contract instead of the body buys nothing and the language is just slower.
 
@@ -26,7 +26,7 @@ Open an issue. A concrete counterexample beats an opinion, but an opinion beats 
 ## What does not help yet
 
 - Feature requests. The specification has a size budget (P2 in
-  [01-principles.md](design/01-principles.md)) and it is the main thing standing between
+  [01-principles.md](../design/01-principles.md)) and it is the main thing standing between
   this and every other language that collapsed under its own surface area.
 - Syntax bikeshedding. Syntax deliberately copies Rust and TypeScript wherever possible,
   because recognition is free and novelty is not.
@@ -84,7 +84,7 @@ the list up front is cheaper than meeting it one CI run at a time.
 
 - **Adding a `.deed` file to `examples/`** can fail three separate ratchets at once: the
   README's example list, the README's passing-test count, and the spelled-out file count in
-  [01-principles.md](design/01-principles.md) all read the corpus and compare. Update all
+  [01-principles.md](../design/01-principles.md) all read the corpus and compare. Update all
   three in the same PR, or run the tests locally and fix whichever one names itself.
 - **Adding a diagnostic code without a test fails the build**, and names the code:
   `every_diagnostic_code_is_named_by_a_test` (`crates/deed-driver/tests/codes.rs`) reads
@@ -251,7 +251,7 @@ checker, `std/`, or a tool. That is the heading a person scans first when
 checking whether an upgrade broke a program they already had.
 
 Those headings match the compatibility surface in
-[design/07-versioning.md](design/07-versioning.md). Patch releases should leave
+[design/07-versioning.md](../design/07-versioning.md). Patch releases should leave
 the refusal section empty. At release time, rename `Unreleased` to the version
 number and date; the release workflow publishes that section as the GitHub
 release notes.
@@ -294,8 +294,8 @@ Anything touching `design/` goes through a PR with the reasoning in the descript
 what the change rules out, not only what it enables. A principle that never rejects anything
 is decoration.
 
-Large proposals and decisions live in [design/decisions/](design/decisions/). Start from
-[design/decisions/TEMPLATE.md](design/decisions/TEMPLATE.md). Every record requires
+Large proposals and decisions live in [design/decisions/](../design/decisions/). Start from
+[design/decisions/TEMPLATE.md](../design/decisions/TEMPLATE.md). Every record requires
 `Drawbacks`, `Rejected Ideas` and `Open Questions`.
 
 If a decision changes later, update the original record in the same PR: set status to
