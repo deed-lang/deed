@@ -17,8 +17,7 @@ Built for code that machines write and humans review.
 > text, lists, records and choices across a boundary; the remaining boundary gap
 > is capabilities, whose component-model counterpart is a resource. The largest
 > project risk is simpler and measured: no public repository outside this
-> organization contains known Deed source yet. [ROADMAP.md](ROADMAP.md) keeps
-> that distinction and the commands that measure it.
+> organization contains known Deed source yet.
 
 ## Getting it
 
@@ -311,7 +310,9 @@ The longer version, including the cost model this is all based on, is in
 | [refusals.md](design/refusals.md) | Everything deliberately left out, and why |
 | [07-versioning.md](design/07-versioning.md) | Compatibility policy for language, diagnostics, and `std/` |
 
-Read them in order. Each one leans on the one before it.
+Read them in order. Each one leans on the one before it. Individual
+decisions, and what they ruled out, live in
+[design/decisions/](design/decisions/).
 
 ## What is built
 
@@ -1009,7 +1010,7 @@ If you think there is a better answer, please open an issue.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Short version: the design is the thing that needs
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md). Short version: the design is the thing that needs
 attacking right now, not the code.
 
 ## License

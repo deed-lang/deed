@@ -145,7 +145,7 @@ fn every_published_crate_offers_the_dual_license() {
             "cp LICENSE LICENSE-MIT \"$staging/\"",
         ),
         (
-            "CONTRIBUTING.md",
+            ".github/CONTRIBUTING.md",
             "licensed under MIT or Apache-2.0, at the recipient's option",
         ),
     ] {
