@@ -21,6 +21,8 @@ pub(super) fn build(
         return build_component(out, files, checks, subject);
     }
 
+    let expected = files.iter().zip(checks).take(subject).count();
+    let mut complete = 0usize;
     let mut wrote = false;
 
     for (at, (path, checked)) in files.iter().zip(checks).take(subject).enumerate() {
@@ -57,13 +59,14 @@ pub(super) fn build(
         std::fs::write(&target, module.encode())?;
         writeln!(out, "{}", target.display())?;
         wrote = true;
+        complete += 1;
     }
 
     if !wrote {
         writeln!(out, "nothing was compiled")?;
         return Ok(false);
     }
-    Ok(true)
+    Ok(complete == expected)
 }
 
 /// Compiles each named file to a WebAssembly module and a WIT world file.
@@ -85,6 +88,8 @@ pub(super) fn build_component(
     checks: &[Checked],
     subject: usize,
 ) -> io::Result<bool> {
+    let expected = files.iter().zip(checks).take(subject).count();
+    let mut complete = 0usize;
     let mut wrote = false;
 
     for (at, (path, checked)) in files.iter().zip(checks).take(subject).enumerate() {
@@ -225,6 +230,7 @@ pub(super) fn build_component(
                     deed_codegen::component::encode(&inside, &lifted),
                 )?;
                 writeln!(out, "{}", component_target.display())?;
+                complete += 1;
             }
             Err(why) => {
                 writeln!(
@@ -242,5 +248,5 @@ pub(super) fn build_component(
         writeln!(out, "nothing was compiled")?;
         return Ok(false);
     }
-    Ok(true)
+    Ok(complete == expected)
 }
