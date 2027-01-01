@@ -2972,6 +2972,12 @@ fn build_writes_what_it_can_and_names_what_it_cannot() {
     );
     assert!(!scratch.path().join("hard.wasm").exists());
     assert!(stdout(&output).contains("in memory"), "{}", stdout(&output));
+    assert_eq!(
+        code(&output),
+        1,
+        "a refused file is still a failure: {}",
+        stdout(&output)
+    );
 }
 
 /// A program the backend does not compile, for the two tests above.
@@ -3229,6 +3235,36 @@ fn component_build_refuses_a_program_with_main() {
     // Nothing is written.
     assert!(!scratch.path().join("prog.wasm").exists());
     assert!(!scratch.path().join("prog.wit").exists());
+}
+
+/// One component module that builds and one that does not, handed over
+/// together. What could be built is written and what could not is named, and
+/// the command still fails because one requested component is missing.
+#[test]
+fn component_build_refuses_any_file_it_cannot_build() {
+    let scratch = Scratch::new("component-mixed");
+    scratch.write(
+        "fine.deed",
+        "module fine\n\nfn double(n: Int) -> Int { n + n }\n",
+    );
+    scratch.write(
+        "prog.deed",
+        "module prog\n\nfn main(sys: System) -> Int { 0 }\n",
+    );
+
+    let output = run(&["build", "--component", scratch.path().to_str().unwrap()]);
+    assert!(
+        scratch.path().join("fine.component.wasm").is_file(),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!scratch.path().join("prog.component.wasm").exists());
+    assert_eq!(
+        code(&output),
+        1,
+        "a refused file is still a failure: {}",
+        stdout(&output)
+    );
 }
 
 /// A function whose signature contains a capability has no world-level type

@@ -22,8 +22,16 @@ impl Server {
         };
 
         if let Some((_, def)) = narrowest_name(&checked, offset) {
-            if checked.resolutions.def(def).kind == DefKind::Import
+            let data = checked.resolutions.def(def);
+            if data.kind == DefKind::Import
                 && let Some(location) = self.imported_definition(&checked, def)
+            {
+                return location;
+            }
+            if matches!(data.kind, DefKind::Variant | DefKind::EffectOp)
+                && let Some(parent) = data.parent
+                && let Some(location) =
+                    self.imported_member_definition(&checked, parent, &data.name, data.kind)
             {
                 return location;
             }
@@ -234,6 +242,54 @@ impl Server {
         Some(Json::object(vec![
             ("uri", Json::string(uri)),
             ("range", range_in(text, target)),
+        ]))
+    }
+
+    /// Where a qualified member of an imported choice or effect was declared.
+    ///
+    /// `Color.Rgb` and `Log.note` get a per-module definition at their first
+    /// mention in the importing file, whose parent is the import. That
+    /// synthesized span is not the declaration: the declaration lives in the
+    /// module the parent import names, under an owner of the right kind.
+    pub(super) fn imported_member_definition(
+        &self,
+        from: &Checked,
+        parent: DefId,
+        name: &str,
+        kind: DefKind,
+    ) -> Option<Json> {
+        let module = from.resolutions.import_module(parent)?.to_string();
+        let owner_kind = match kind {
+            DefKind::Variant => DefKind::Choice,
+            DefKind::EffectOp => DefKind::Effect,
+            _ => return None,
+        };
+
+        let (sources, entries) = self.check_workspace();
+        let entry = entries.iter().find(|entry| {
+            entry
+                .checked
+                .module
+                .name
+                .as_ref()
+                .is_some_and(|path| path.to_string_path() == module)
+        })?;
+        let owner_name = from.resolutions.def(parent).name.as_str();
+        let (_, declared) = entry.checked.resolutions.defs().find(|(_, data)| {
+            data.name == name
+                && data.kind == kind
+                && !data.span.is_empty()
+                && data.parent.is_some_and(|owner| {
+                    let owner = entry.checked.resolutions.def(owner);
+                    owner.kind == owner_kind && owner.name == owner_name
+                })
+        })?;
+
+        let uri = entry.uri.as_ref()?;
+        let text = sources.file(entry.checked.file).text();
+        Some(Json::object(vec![
+            ("uri", Json::string(uri)),
+            ("range", range_in(text, declared.span)),
         ]))
     }
 

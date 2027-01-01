@@ -1633,6 +1633,85 @@ fn a_use_of_a_shipped_module_is_not_a_definition() {
     assert_eq!(reply.at(&["result"]), Some(&Json::Null), "{reply:?}");
 }
 
+#[test]
+fn definition_of_a_qualified_imported_variant_opens_the_declaring_module() {
+    let colors = "module scratch/colors\n\n\
+         choice Color {\n\
+         \x20   Named { name: String },\n\
+         \x20   Rgb { r: Int, g: Int, b: Int },\n\
+         }\n";
+    let body = "module scratch/paint\n\n\
+         use scratch/colors.{Color}\n\n\
+         fn f() -> Color {\n\
+         \x20   Color.Rgb { r: 1, g: 2, b: 3 }\n\
+         }\n";
+    let scratch = Scratch::new("definition-qualified-imported-variant");
+    let colors_uri = scratch.write("colors.deed", colors);
+    let paint_uri = scratch.write("paint.deed", body);
+
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&paint_uri, body),
+        // The `Rgb` after `Color.` on the body line.
+        at(2, "textDocument/definition", &paint_uri, 5, 11),
+    ]);
+    let location = sent.last().unwrap().at(&["result"]).expect("a location");
+    assert_eq!(
+        location.at(&["uri"]).and_then(Json::as_str),
+        Some(colors_uri.as_str()),
+        "{location:?}"
+    );
+    assert_eq!(
+        location
+            .at(&["range", "start", "line"])
+            .and_then(Json::as_i64),
+        Some(4),
+        "{location:?}"
+    );
+}
+
+#[test]
+fn definition_of_a_qualified_imported_effect_operation_opens_the_declaring_module() {
+    let log = "module scratch/log\n\n\
+         effect Audit {\n\
+         \x20   fn note(line: String) -> ()\n\
+         }\n\n\
+         effect Log {\n\
+         \x20   fn note(line: String) -> ()\n\
+         }\n";
+    let body = "module scratch/app\n\n\
+         use scratch/log.{Log}\n\n\
+         fn f() -> ()\n\
+         \x20 uses\n\
+         \x20   Log.note,\n\
+         {\n\
+         \x20   Log.note(\"hi\")\n\
+         }\n";
+    let scratch = Scratch::new("definition-qualified-imported-effect");
+    let log_uri = scratch.write("log.deed", log);
+    let app_uri = scratch.write("app.deed", body);
+
+    let sent = session(&[
+        initialize_in(1, &scratch),
+        did_open(&app_uri, body),
+        // The `note` in `Log.note("hi")`.
+        at(2, "textDocument/definition", &app_uri, 8, 9),
+    ]);
+    let location = sent.last().unwrap().at(&["result"]).expect("a location");
+    assert_eq!(
+        location.at(&["uri"]).and_then(Json::as_str),
+        Some(log_uri.as_str()),
+        "{location:?}"
+    );
+    assert_eq!(
+        location
+            .at(&["range", "start", "line"])
+            .and_then(Json::as_i64),
+        Some(7),
+        "{location:?}"
+    );
+}
+
 // -- type definition ---------------------------------------------------------
 
 #[test]
