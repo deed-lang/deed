@@ -1834,6 +1834,59 @@ fn run_accepts_main_parameters_aliased_to_system() {
     }
 }
 
+/// An alias that hides a builtin name is still that alias elsewhere: the
+/// checker expands `Bool` to `System`, so the compiled entry point receives
+/// a capability handle rather than a boolean, and projecting `sys.console`
+/// prints on both engines. A component export taking the same alias is a
+/// capability crossing the boundary and is refused, not shipped as a bool.
+#[test]
+fn a_main_taking_a_system_alias_that_hides_bool_projects_the_console_on_both_engines() {
+    let scratch = Scratch::new("main-bool-alias");
+    let file = scratch.write(
+        "boolalias.deed",
+        "module boolalias\n\ntype Bool = System\n\nfn main(sys: Bool) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hello\")\n}\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.iter().copied());
+        args.push(file.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            0,
+            "{:?}: {}{}",
+            flags,
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("hello"),
+            "{:?}: {}",
+            flags,
+            stdout(&output)
+        );
+    }
+
+    let component = scratch.write(
+        "comp.deed",
+        "module comp\n\ntype Bool = System\n\nfn greet(sys: Bool) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hi\")\n}\n",
+    );
+    let output = run(&["build", "--component", component.to_str().unwrap()]);
+    assert_eq!(
+        code(&output),
+        1,
+        "a capability must not cross as a bool: {}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains("capabilities are scoped to their issuer"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!scratch.path().join("comp.wit").exists());
+}
+
 #[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");
