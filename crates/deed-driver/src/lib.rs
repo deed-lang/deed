@@ -335,16 +335,39 @@ pub fn main_signature_problem(checked: &Checked) -> Option<String> {
         ));
     }
     let param = &params[0];
-    let is_system = match &param.ty {
-        Some(deed_ast::Type::Named { name, args, .. }) if args.is_empty() => checked
-            .resolutions
-            .resolution(name.span)
-            .is_some_and(|def| {
-                let data = checked.resolutions.def(def);
-                data.kind.describe() == "builtin" && data.name == "System"
-            }),
+    // The written type, after the checker expanded aliases: a transparent
+    // alias for `System` is `System`, and a user type that merely shares the
+    // name is not. Type arguments are kept as a separate refusal for the
+    // direct spelling -- `System<Int>` does not check -- while an alias may
+    // carry arguments and still expand to `System`.
+    let written = match &param.ty {
+        Some(deed_ast::Type::Named { name, args, .. }) => {
+            args.is_empty()
+                || checked
+                    .resolutions
+                    .resolution(name.span)
+                    .is_some_and(|def| {
+                        matches!(
+                            checked.resolutions.def(def).kind,
+                            DefKind::Type | DefKind::Import
+                        )
+                    })
+        }
         _ => false,
     };
+    let is_system = written
+        && checked
+            .resolutions
+            .resolution(param.name.span)
+            .and_then(|def| checked.types.type_of_def(def))
+            .is_some_and(|ty| match ty {
+                deed_typeck::Ty::External { module, name, args } => {
+                    &**module == deed_typeck::PRELUDE_MODULE
+                        && &**name == "System"
+                        && args.is_empty()
+                }
+                _ => false,
+            });
     if is_system {
         None
     } else {

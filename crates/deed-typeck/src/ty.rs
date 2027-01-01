@@ -423,6 +423,7 @@ pub struct Types {
     nominals: HashMap<DefId, Nominal>,
     names: HashMap<DefId, String>,
     exprs: HashMap<Span, Ty>,
+    declared: HashMap<DefId, Ty>,
     obligations: Vec<Obligation>,
     preconditions: Vec<Precondition>,
     refuted: Vec<String>,
@@ -442,6 +443,21 @@ impl Types {
 
     pub(crate) fn record_expr(&mut self, span: Span, ty: Ty) {
         self.exprs.insert(span, ty);
+    }
+
+    /// Notes the type a parameter was declared with, after alias expansion.
+    ///
+    /// A parameter's own name is not an expression, so `exprs` has nothing to
+    /// say about it, and an unused parameter is never mentioned in the body
+    /// either. What was written is not the answer either: a transparent alias
+    /// for `System` is `System`, and only the lowered type says so.
+    pub(crate) fn record_declared(&mut self, def: DefId, ty: Ty) {
+        self.declared.insert(def, ty);
+    }
+
+    /// The declared type of the definition at `def`, alias-expanded.
+    pub fn type_of_def(&self, def: DefId) -> Option<&Ty> {
+        self.declared.get(&def)
     }
 
     /// Notes that the operator written across `span` means a call to a

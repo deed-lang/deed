@@ -1801,6 +1801,40 @@ fn run_refuses_main_parameters_that_are_not_a_system() {
 }
 
 #[test]
+fn run_accepts_main_parameters_aliased_to_system() {
+    // A transparent alias is another name for its target, so a `main` taking
+    // one is taking `System` and runs, on both engines. An alias imported
+    // from another module is the same name arriving by a longer road.
+    let scratch = Scratch::new("main-alias");
+    let own = scratch.write(
+        "own.deed",
+        "module own\n\ntype Root = System\n\nfn main(sys: Root) -> () {}\n",
+    );
+    scratch.write("roots.deed", "module roots\n\ntype Root = System\n");
+    let imported = scratch.write(
+        "imported.deed",
+        "module imported\n\nuse roots.{Root}\n\nfn main(sys: Root) -> () {}\n",
+    );
+
+    for file in [&own, &imported] {
+        for flags in [vec![], vec!["--compiled"]] {
+            let mut args = vec!["run"];
+            args.extend(flags);
+            args.push(file.to_str().unwrap());
+            let output = run(&args);
+            assert_eq!(
+                code(&output),
+                0,
+                "{}: {}{}",
+                file.display(),
+                stdout(&output),
+                stderr(&output)
+            );
+        }
+    }
+}
+
+#[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");
     scratch.write(
