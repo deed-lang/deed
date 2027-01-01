@@ -369,7 +369,7 @@ pub(super) fn run_compiled_main(
         if !has_main {
             continue;
         }
-        if let Some(problem) = main_signature_problem(checked) {
+        if let Some(problem) = deed_driver::main_signature_problem(checked) {
             eprintln!("error: {problem}");
             return Ok(None);
         }

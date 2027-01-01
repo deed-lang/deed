@@ -690,6 +690,26 @@ fn a_program_that_does_not_check_is_refused_with_its_diagnostics() {
     assert_eq!(exited.at(&["body", "exitCode"]), Some(&Json::number(1)));
 }
 
+/// A `main` the runner would refuse is refused by the adapter too, with the
+/// signature named rather than the interpreter complaining about a hole.
+#[test]
+fn a_main_the_runner_would_refuse_is_refused_by_the_adapter_too() {
+    let bad = "module app\n\nfn main(n: Int) -> Int {\n    n + 1\n}\n";
+    let mut run = Debugging::new("main-signature", bad);
+    let started = run.launched(&[], false);
+
+    assert_eq!(events(&started), vec!["output", "exited", "terminated"]);
+    let output = written(&started).join("");
+    assert!(output.contains("`main`"), "{output}");
+    assert!(output.contains("System"), "{output}");
+    assert!(!output.contains("DEED6006"), "{output}");
+    let exited = started
+        .iter()
+        .find(|message| text(message, "event") == "exited")
+        .unwrap();
+    assert_eq!(exited.at(&["body", "exitCode"]), Some(&Json::number(1)));
+}
+
 #[test]
 fn a_program_that_fails_at_runtime_says_so_and_exits_nonzero() {
     let failing = "module app\n\n\

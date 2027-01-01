@@ -707,6 +707,26 @@ fn running_a_program_prints_what_it_printed() {
     assert!(text.contains("\"kind\":\"result\",\"ok\":true"), "{text}");
 }
 
+/// A `main` the runner would refuse is refused here too, rather than being
+/// handed a capability as a value or reported as a program that ran.
+#[test]
+fn running_a_program_whose_main_is_not_callable_is_refused() {
+    for source in [
+        "module p\n\nfn main(n: Int) -> Int {\n    n + 1\n}\n",
+        "module p\n\nfn main(s: String) -> Int {\n    0\n}\n",
+        "module p\n\nfn main(sys: System, n: Int) -> Int {\n    n\n}\n",
+    ] {
+        let answers = session(&[hello(), &call(2, "deed_run", "source", source)]);
+        let text = content(&answers[1]);
+
+        assert!(text.contains("\"kind\":\"refused\""), "{text}");
+        assert!(text.contains("`main`"), "{text}");
+        assert!(text.contains("System"), "{text}");
+        assert!(!text.contains("DEED6006"), "{text}");
+        assert!(!text.contains("\"ok\":true"), "{text}");
+    }
+}
+
 /// The capability claim, on the wire.
 ///
 /// This server hands out no directory, so a program whose row reaches one is

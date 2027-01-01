@@ -311,6 +311,47 @@ pub const NOTHING_TO_RUN: &str = "no `main` found, so there is nothing to run";
 pub const DOES_NOT_CHECK: &str =
     "this program does not check, and running it would report the wrong mistake";
 
+/// Why `main` cannot be called as the entry point, if its signature is wrong.
+///
+/// The runner hands every parameter the one `System` capability, so a
+/// parameter declared `Int` received a capability. The interpreter then
+/// stopped inside a checked program with a "check has a hole" message, and the
+/// compiled backend passed the capability's handle as an integer into
+/// arithmetic. `main` may therefore take no parameters or one `System`; other
+/// parameter lists are refused before either engine runs.
+pub fn main_signature_problem(checked: &Checked) -> Option<String> {
+    let function = checked.module.items.iter().find_map(|item| match item {
+        deed_ast::Item::Function(function) if function.sig.name.name == "main" => Some(function),
+        _ => None,
+    })?;
+    let params = &function.sig.params;
+    if params.is_empty() {
+        return None;
+    }
+    if params.len() != 1 {
+        return Some(format!(
+            "`main` takes no parameters or one `System`, and this one takes {}",
+            params.len()
+        ));
+    }
+    let param = &params[0];
+    let is_system = match &param.ty {
+        Some(deed_ast::Type::Named { name, args, .. }) if args.is_empty() => checked
+            .resolutions
+            .resolution(name.span)
+            .is_some_and(|def| {
+                let data = checked.resolutions.def(def);
+                data.kind.describe() == "builtin" && data.name == "System"
+            }),
+        _ => false,
+    };
+    if is_system {
+        None
+    } else {
+        Some("`main`'s only parameter must be `System`, and this one is not".to_string())
+    }
+}
+
 /// Runs the whole pipeline over a set of files that see each other.
 ///
 /// Three passes over the list: parse everything, work out what each module

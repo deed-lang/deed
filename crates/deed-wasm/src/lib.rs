@@ -354,6 +354,13 @@ pub fn run_source(source: &str) -> String {
     }
     let subject = &checks[0];
 
+    if let Some(problem) = deed_driver::main_signature_problem(subject) {
+        return format!(
+            "{{\"kind\":\"refused\",\"message\":{}}}\n",
+            json_string(&problem)
+        );
+    }
+
     let refused = unsupported_capabilities(subject);
     if !refused.is_empty() {
         let mut out = String::new();
