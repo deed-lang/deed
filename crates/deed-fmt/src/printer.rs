@@ -1397,3 +1397,134 @@ fn string_literal(value: &str) -> String {
     text.push('"');
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one-line width the layout probe measures for a tail expression.
+    ///
+    /// The probe fallback makes a wrong measurement invisible in the output
+    /// whenever it only errs towards breaking, so the arithmetic is asserted
+    /// here directly, one construct at a time.
+    fn width_of(source: &str) -> Option<usize> {
+        let mut sources = deed_diagnostics::SourceMap::new();
+        let file = sources.add("test.deed", source);
+        let lexed = deed_lexer::tokenize(file, source);
+        let parsed = deed_parser::parse(file, &lexed.tokens);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{:?}",
+            parsed
+                .diagnostics
+                .iter()
+                .map(|d| d.code)
+                .collect::<Vec<_>>()
+        );
+        let expr = parsed
+            .module
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Function(function) if function.sig.name.name == "f" => {
+                    function.body.tail.as_ref().map(|tail| (**tail).clone())
+                }
+                _ => None,
+            })
+            .expect("fn f has a tail expression");
+        let mut printer = Printer {
+            source,
+            trivia: &lexed.trivia,
+            next_trivia: 0,
+            out: String::new(),
+            indent: 0,
+            pending: 0,
+            last_end: 0,
+        };
+        printer.expr_width(&expr)
+    }
+
+    fn width(tail: &str) -> Option<usize> {
+        width_of(&format!("module a\n\nfn f() -> Int {{\n    {tail}\n}}\n"))
+    }
+
+    #[test]
+    fn widths_are_capped_just_past_the_line() {
+        assert_eq!(capped_add(2, 3), 5);
+        assert_eq!(capped_add(0, 0), 0);
+        assert_eq!(capped_add(WIDTH, 1), WIDTH + 1);
+        assert_eq!(capped_add(WIDTH, 9), WIDTH + 1);
+    }
+
+    #[test]
+    fn a_mark_remembers_both_halves_of_the_comment_cursor() {
+        let mut printer = Printer {
+            source: "",
+            trivia: &[],
+            next_trivia: 3,
+            out: String::new(),
+            indent: 0,
+            pending: 0,
+            last_end: 7,
+        };
+        assert_eq!(printer.mark(), (3, 7));
+        printer.rewind((1, 2));
+        assert_eq!((printer.next_trivia, printer.last_end), (1, 2));
+    }
+
+    #[test]
+    fn literal_and_name_widths_are_their_spellings() {
+        assert_eq!(width("42"), Some(2));
+        assert_eq!(width("true"), Some(4));
+        assert_eq!(width("()"), Some(2));
+        assert_eq!(width("x"), Some(1));
+        // The Deed text holds an escape; the width counts the escaped form.
+        assert_eq!(width("\"a\\n\""), Some(5));
+    }
+
+    #[test]
+    fn operator_widths_count_the_operator_and_needed_parentheses() {
+        assert_eq!(width("a == b"), Some(6));
+        assert_eq!(width("a + b * c"), Some(9));
+        assert_eq!(width("(a + b) * c"), Some(11));
+        assert_eq!(width("a - (b - c)"), Some(11));
+        assert_eq!(width("(a - b) - c"), Some(9));
+        assert_eq!(width("(if a {} else {}) + b"), Some(21));
+        assert_eq!(width("-x"), Some(2));
+        assert_eq!(width("-(a + b)"), Some(8));
+        assert_eq!(width("x?"), Some(2));
+        assert_eq!(width("x.y"), Some(3));
+        assert_eq!(width("(a + b).y"), Some(9));
+    }
+
+    #[test]
+    fn collection_widths_count_their_punctuation() {
+        assert_eq!(width("f(a, b)"), Some(7));
+        assert_eq!(width("[1, 22]"), Some(7));
+        assert_eq!(width("R { x: 1 }"), Some(10));
+        assert_eq!(width("old(x)"), Some(6));
+        assert_eq!(width("unchanged(E.op)"), Some(15));
+        assert_eq!(width("|x: Int| x"), Some(10));
+    }
+
+    #[test]
+    fn block_bearing_widths_stop_at_their_blocks() {
+        assert_eq!(width("if a {} else {}"), Some(15));
+        assert_eq!(width("for n in xs with total = 0 {}"), Some(29));
+        assert_eq!(width("for n in xs while n {}"), Some(22));
+        assert_eq!(width("with H { s: 0 } {}"), Some(18));
+    }
+
+    #[test]
+    fn a_match_never_fits_on_one_line() {
+        assert_eq!(width("match x {\n        _ => 1,\n    }"), None);
+    }
+
+    #[test]
+    fn only_an_empty_block_without_comments_is_two_wide() {
+        assert_eq!(width("{}"), Some(2));
+        assert_eq!(width("{ 1 }"), None);
+        assert_eq!(width("{ let x = 1 }"), None);
+        assert_eq!(width("{ // keep\n    }"), None);
+    }
+}
