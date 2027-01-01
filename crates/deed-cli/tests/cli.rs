@@ -1887,6 +1887,41 @@ fn a_main_taking_a_system_alias_that_hides_bool_projects_the_console_on_both_eng
     assert!(!scratch.path().join("comp.wit").exists());
 }
 
+/// An imported alias is copied into the importing module's table, so a local
+/// alias pointing back at it over a builtin name must not loop the compiled
+/// lowering between the two declarations. The name meant the builtin where
+/// the imported alias was written, and both engines run the program.
+#[test]
+fn a_local_alias_back_to_an_imported_one_runs_on_both_engines() {
+    let scratch = Scratch::new("alias-cycle");
+    scratch.write("roots.deed", "module roots\n\ntype Root = System\n");
+    let file = scratch.write(
+        "app.deed",
+        "module app\n\nuse roots.{Root}\n\ntype System = Root\n\nfn main(sys: System) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hello\")\n}\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.iter().copied());
+        args.push(file.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            0,
+            "{:?}: {}{}",
+            flags,
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("hello"),
+            "{:?}: {}",
+            flags,
+            stdout(&output)
+        );
+    }
+}
+
 #[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");

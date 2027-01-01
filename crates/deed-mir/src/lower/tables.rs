@@ -829,6 +829,26 @@ pub(super) fn written(
     bindings: &HashMap<String, Ty>,
     shapes: &mut Vec<crate::Layout>,
 ) -> Result<Ty, Unlowered> {
+    written_in(
+        ty,
+        layouts,
+        aliases,
+        nominals,
+        bindings,
+        shapes,
+        &mut Vec::new(),
+    )
+}
+
+fn written_in(
+    ty: &ast::Type,
+    layouts: &HashMap<String, crate::LayoutId>,
+    aliases: &HashMap<String, &ast::TypeAlias>,
+    nominals: &HashMap<String, Nominal<'_>>,
+    bindings: &HashMap<String, Ty>,
+    shapes: &mut Vec<crate::Layout>,
+    expanding: &mut Vec<String>,
+) -> Result<Ty, Unlowered> {
     Ok(match ty {
         ast::Type::Unit(_) => Ty::Unit,
         ast::Type::Fn { .. } => Ty::Closure,
@@ -844,7 +864,16 @@ pub(super) fn written(
                 && let Some(bound) = bindings.get(&name.name)
             {
                 bound.clone()
-            } else if let Some(alias) = aliases.get(&name.name) {
+            // A name already being expanded is not expanded again. An
+            // imported alias declaration is copied into this module's table,
+            // so following its target here can walk back into a local alias
+            // of the same name and loop: `type System = Root` over an
+            // imported `Root = System`. Reaching the name a second time
+            // means the first expansion crossed into the scope that name was
+            // written in, where a builtin spelling is the builtin.
+            } else if !expanding.contains(&name.name)
+                && let Some(alias) = aliases.get(&name.name)
+            {
                 let other = name.name.as_str();
                 if alias.generics.len() != args.len() {
                     return Err(unlowered(&format!("the generic type `{other}`"), *span));
@@ -853,28 +882,38 @@ pub(super) fn written(
                 for (generic, actual) in alias.generics.iter().zip(args) {
                     alias_bindings.insert(
                         generic.name.to_string(),
-                        written(actual, layouts, aliases, nominals, bindings, shapes)?,
+                        written_in(
+                            actual, layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?,
                     );
                 }
-                written(
+                expanding.push(name.name.clone());
+                let lowered = written_in(
                     &alias.ty,
                     layouts,
                     aliases,
                     nominals,
                     &alias_bindings,
                     shapes,
-                )?
+                    expanding,
+                );
+                expanding.pop();
+                lowered?
             } else {
                 match (name.name.as_str(), args.len()) {
                     ("Int", 0) => Ty::Int,
                     ("Bool", 0) => Ty::Bool,
                     ("String", 0) => Ty::Str,
-                    ("List", 1) => Ty::List(Box::new(written(
-                        &args[0], layouts, aliases, nominals, bindings, shapes,
+                    ("List", 1) => Ty::List(Box::new(written_in(
+                        &args[0], layouts, aliases, nominals, bindings, shapes, expanding,
                     )?)),
                     ("Result", 2) => {
-                        let ok = written(&args[0], layouts, aliases, nominals, bindings, shapes)?;
-                        let err = written(&args[1], layouts, aliases, nominals, bindings, shapes)?;
+                        let ok = written_in(
+                            &args[0], layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?;
+                        let err = written_in(
+                            &args[1], layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?;
                         Ty::Aggregate(result_layout(shapes, ok, err))
                     }
                     // The five capabilities the language provides. All one type
@@ -888,10 +927,12 @@ pub(super) fn written(
                     // instantiate_nominal finds the layout a non-generic one
                     // already has, so there is no second path to it here.
                     (other, _) if nominals.contains_key(other) => {
-                        let actuals = args
-                            .iter()
-                            .map(|arg| written(arg, layouts, aliases, nominals, bindings, shapes))
-                            .collect::<Result<Vec<_>, _>>()?;
+                        let mut actuals = Vec::new();
+                        for arg in args {
+                            actuals.push(written_in(
+                                arg, layouts, aliases, nominals, bindings, shapes, expanding,
+                            )?);
+                        }
                         Ty::Aggregate(instantiate_nominal(
                             other, &actuals, *span, layouts, aliases, nominals, shapes,
                         )?)
