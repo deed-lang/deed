@@ -829,69 +829,125 @@ pub(super) fn written(
     bindings: &HashMap<String, Ty>,
     shapes: &mut Vec<crate::Layout>,
 ) -> Result<Ty, Unlowered> {
+    written_in(
+        ty,
+        layouts,
+        aliases,
+        nominals,
+        bindings,
+        shapes,
+        &mut Vec::new(),
+    )
+}
+
+fn written_in(
+    ty: &ast::Type,
+    layouts: &HashMap<String, crate::LayoutId>,
+    aliases: &HashMap<String, &ast::TypeAlias>,
+    nominals: &HashMap<String, Nominal<'_>>,
+    bindings: &HashMap<String, Ty>,
+    shapes: &mut Vec<crate::Layout>,
+    expanding: &mut Vec<String>,
+) -> Result<Ty, Unlowered> {
     Ok(match ty {
         ast::Type::Unit(_) => Ty::Unit,
         ast::Type::Fn { .. } => Ty::Closure,
         ast::Type::Error(span) => return Err(unlowered("a type that did not parse", *span)),
-        ast::Type::Named { name, args, span } => match (name.name.as_str(), args.len()) {
-            ("Int", 0) => Ty::Int,
-            ("Bool", 0) => Ty::Bool,
-            ("String", 0) => Ty::Str,
-            ("List", 1) => Ty::List(Box::new(written(
-                &args[0], layouts, aliases, nominals, bindings, shapes,
-            )?)),
-            ("Result", 2) => {
-                let ok = written(&args[0], layouts, aliases, nominals, bindings, shapes)?;
-                let err = written(&args[1], layouts, aliases, nominals, bindings, shapes)?;
-                Ty::Aggregate(result_layout(shapes, ok, err))
+        ast::Type::Named { name, args, span } => {
+            // A type parameter or a module alias this name resolves to comes
+            // before the builtin spellings below: `type Bool = System` is
+            // `System` in this module, whatever the builtin of that name is.
+            // A copy of a generic function was lowered for exactly what its
+            // parameters stand for, and that is what a written parameter name
+            // means here.
+            if args.is_empty()
+                && let Some(bound) = bindings.get(&name.name)
+            {
+                bound.clone()
+            // A name already being expanded is not expanded again. An
+            // imported alias declaration is copied into this module's table,
+            // so following its target here can walk back into a local alias
+            // of the same name and loop: `type System = Root` over an
+            // imported `Root = System`. Reaching the name a second time
+            // means the first expansion crossed into the scope that name was
+            // written in, where a builtin spelling is the builtin.
+            } else if !expanding.contains(&name.name)
+                && let Some(alias) = aliases.get(&name.name)
+            {
+                let other = name.name.as_str();
+                if alias.generics.len() != args.len() {
+                    return Err(unlowered(&format!("the generic type `{other}`"), *span));
+                }
+                let mut alias_bindings = bindings.clone();
+                for (generic, actual) in alias.generics.iter().zip(args) {
+                    alias_bindings.insert(
+                        generic.name.to_string(),
+                        written_in(
+                            actual, layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?,
+                    );
+                }
+                expanding.push(name.name.clone());
+                let lowered = written_in(
+                    &alias.ty,
+                    layouts,
+                    aliases,
+                    nominals,
+                    &alias_bindings,
+                    shapes,
+                    expanding,
+                );
+                expanding.pop();
+                lowered?
+            } else {
+                match (name.name.as_str(), args.len()) {
+                    ("Int", 0) => Ty::Int,
+                    ("Bool", 0) => Ty::Bool,
+                    ("String", 0) => Ty::Str,
+                    ("List", 1) => Ty::List(Box::new(written_in(
+                        &args[0], layouts, aliases, nominals, bindings, shapes, expanding,
+                    )?)),
+                    ("Result", 2) => {
+                        let ok = written_in(
+                            &args[0], layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?;
+                        let err = written_in(
+                            &args[1], layouts, aliases, nominals, bindings, shapes, expanding,
+                        )?;
+                        Ty::Aggregate(result_layout(shapes, ok, err))
+                    }
+                    // The five capabilities the language provides. All one type
+                    // here, because a handle is a handle: what a program may do
+                    // with one is decided by the effect row and by which host
+                    // operation it is handed to, and neither of those is a
+                    // question about its representation.
+                    // See `design/04-capabilities.md`.
+                    ("System" | "Console" | "Clock" | "Dir" | "Net", 0) => Ty::Capability,
+                    // A declared record or choice, generic or not:
+                    // instantiate_nominal finds the layout a non-generic one
+                    // already has, so there is no second path to it here.
+                    (other, _) if nominals.contains_key(other) => {
+                        let mut actuals = Vec::new();
+                        for arg in args {
+                            actuals.push(written_in(
+                                arg, layouts, aliases, nominals, bindings, shapes, expanding,
+                            )?);
+                        }
+                        Ty::Aggregate(instantiate_nominal(
+                            other, &actuals, *span, layouts, aliases, nominals, shapes,
+                        )?)
+                    }
+                    (other, _) => {
+                        let what = if args.is_empty() {
+                            format!("the type `{other}`")
+                        } else {
+                            format!("the generic type `{other}`")
+                        };
+                        return Err(unlowered(&what, *span));
+                    }
+                }
             }
-            // The five capabilities the language provides. All one type
-            // here, because a handle is a handle: what a program may do with
-            // one is decided by the effect row and by which host operation
-            // it is handed to, and neither of those is a question about its
-            // representation. See `design/04-capabilities.md`.
-            ("System" | "Console" | "Clock" | "Dir" | "Net", 0) => Ty::Capability,
-            // A type parameter first, since a copy of a generic function was
-            // lowered for exactly one thing and that is what it stands for
-            // here.
-            (other, 0) if bindings.contains_key(other) => bindings[other].clone(),
-            (other, _) => match aliases.get(other) {
-                Some(alias) => {
-                    if alias.generics.len() != args.len() {
-                        return Err(unlowered(&format!("the generic type `{other}`"), *span));
-                    }
-                    let mut alias_bindings = bindings.clone();
-                    for (generic, actual) in alias.generics.iter().zip(args) {
-                        alias_bindings.insert(
-                            generic.name.to_string(),
-                            written(actual, layouts, aliases, nominals, bindings, shapes)?,
-                        );
-                    }
-                    written(
-                        &alias.ty,
-                        layouts,
-                        aliases,
-                        nominals,
-                        &alias_bindings,
-                        shapes,
-                    )?
-                }
-                None if args.is_empty() => match layouts.get(other) {
-                    Some(id) => Ty::Aggregate(*id),
-                    None => return Err(unlowered(&format!("the type `{other}`"), *span)),
-                },
-                None if nominals.contains_key(other) => {
-                    let actuals = args
-                        .iter()
-                        .map(|arg| written(arg, layouts, aliases, nominals, bindings, shapes))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ty::Aggregate(instantiate_nominal(
-                        other, &actuals, *span, layouts, aliases, nominals, shapes,
-                    )?)
-                }
-                None => return Err(unlowered(&format!("the generic type `{other}`"), *span)),
-            },
-        },
+        }
     })
 }
 
@@ -921,4 +977,33 @@ pub(super) fn lower_ty(ty: &CheckedTy, span: Span) -> Result<Ty, Unlowered> {
             return Err(unlowered(&format!("a value of type `{other:?}`"), span));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An unknown name is refused by the arm that names it, not handed to
+    /// `instantiate_nominal` to refuse with a generic spelling: the two
+    /// refusals differ in what they call the type.
+    #[test]
+    fn an_unknown_type_name_is_refused_as_the_type_it_is() {
+        let span = Span::new(0, 3);
+        let ty = ast::Type::Named {
+            name: ast::Ident::new("Foo", span),
+            args: Vec::new(),
+            span,
+        };
+        let mut shapes = Vec::new();
+        let refused = written(
+            &ty,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut shapes,
+        )
+        .expect_err("an undeclared type cannot be lowered");
+        assert_eq!(refused.what, "the type `Foo`");
+    }
 }

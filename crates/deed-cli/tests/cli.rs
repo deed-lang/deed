@@ -1801,6 +1801,128 @@ fn run_refuses_main_parameters_that_are_not_a_system() {
 }
 
 #[test]
+fn run_accepts_main_parameters_aliased_to_system() {
+    // A transparent alias is another name for its target, so a `main` taking
+    // one is taking `System` and runs, on both engines. An alias imported
+    // from another module is the same name arriving by a longer road.
+    let scratch = Scratch::new("main-alias");
+    let own = scratch.write(
+        "own.deed",
+        "module own\n\ntype Root = System\n\nfn main(sys: Root) -> () {}\n",
+    );
+    scratch.write("roots.deed", "module roots\n\ntype Root = System\n");
+    let imported = scratch.write(
+        "imported.deed",
+        "module imported\n\nuse roots.{Root}\n\nfn main(sys: Root) -> () {}\n",
+    );
+
+    for file in [&own, &imported] {
+        for flags in [vec![], vec!["--compiled"]] {
+            let mut args = vec!["run"];
+            args.extend(flags);
+            args.push(file.to_str().unwrap());
+            let output = run(&args);
+            assert_eq!(
+                code(&output),
+                0,
+                "{}: {}{}",
+                file.display(),
+                stdout(&output),
+                stderr(&output)
+            );
+        }
+    }
+}
+
+/// An alias that hides a builtin name is still that alias elsewhere: the
+/// checker expands `Bool` to `System`, so the compiled entry point receives
+/// a capability handle rather than a boolean, and projecting `sys.console`
+/// prints on both engines. A component export taking the same alias is a
+/// capability crossing the boundary and is refused, not shipped as a bool.
+#[test]
+fn a_main_taking_a_system_alias_that_hides_bool_projects_the_console_on_both_engines() {
+    let scratch = Scratch::new("main-bool-alias");
+    let file = scratch.write(
+        "boolalias.deed",
+        "module boolalias\n\ntype Bool = System\n\nfn main(sys: Bool) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hello\")\n}\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.iter().copied());
+        args.push(file.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            0,
+            "{:?}: {}{}",
+            flags,
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("hello"),
+            "{:?}: {}",
+            flags,
+            stdout(&output)
+        );
+    }
+
+    let component = scratch.write(
+        "comp.deed",
+        "module comp\n\ntype Bool = System\n\nfn greet(sys: Bool) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hi\")\n}\n",
+    );
+    let output = run(&["build", "--component", component.to_str().unwrap()]);
+    assert_eq!(
+        code(&output),
+        1,
+        "a capability must not cross as a bool: {}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains("capabilities are scoped to their issuer"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!scratch.path().join("comp.wit").exists());
+}
+
+/// An imported alias is copied into the importing module's table, so a local
+/// alias pointing back at it over a builtin name must not loop the compiled
+/// lowering between the two declarations. The name meant the builtin where
+/// the imported alias was written, and both engines run the program.
+#[test]
+fn a_local_alias_back_to_an_imported_one_runs_on_both_engines() {
+    let scratch = Scratch::new("alias-cycle");
+    scratch.write("roots.deed", "module roots\n\ntype Root = System\n");
+    let file = scratch.write(
+        "app.deed",
+        "module app\n\nuse roots.{Root}\n\ntype System = Root\n\nfn main(sys: System) -> ()\n  uses Io.write,\n{\n    Io.write(sys.console, \"hello\")\n}\n",
+    );
+
+    for flags in [vec![], vec!["--compiled"]] {
+        let mut args = vec!["run"];
+        args.extend(flags.iter().copied());
+        args.push(file.to_str().unwrap());
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            0,
+            "{:?}: {}{}",
+            flags,
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("hello"),
+            "{:?}: {}",
+            flags,
+            stdout(&output)
+        );
+    }
+}
+
+#[test]
 fn two_mains_is_a_question_not_a_choice() {
     let scratch = Scratch::new("two-mains");
     scratch.write(

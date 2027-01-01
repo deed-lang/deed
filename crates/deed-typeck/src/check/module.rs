@@ -384,6 +384,7 @@ impl<'a> Checker<'a> {
 
         for (param, ty) in function.sig.params.iter().zip(param_types) {
             if let Some(def) = self.def_of(&param.name) {
+                self.types.record_declared(def, ty.clone());
                 self.def_types.insert(def, ty);
             }
         }

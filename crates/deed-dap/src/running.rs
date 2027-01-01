@@ -107,6 +107,9 @@ fn run(
     if !refusals.is_empty() {
         return refused(refusals.join("\n"));
     }
+    if let Some(problem) = checks.first().and_then(deed_driver::main_signature_problem) {
+        return refused(problem);
+    }
 
     let stepper = Stepper::new(&sources, &ids, mode, breakpoints, events, commands);
     let compiled = deed_driver::program_of(&checks);

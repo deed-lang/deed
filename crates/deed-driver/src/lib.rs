@@ -311,6 +311,70 @@ pub const NOTHING_TO_RUN: &str = "no `main` found, so there is nothing to run";
 pub const DOES_NOT_CHECK: &str =
     "this program does not check, and running it would report the wrong mistake";
 
+/// Why `main` cannot be called as the entry point, if its signature is wrong.
+///
+/// The runner hands every parameter the one `System` capability, so a
+/// parameter declared `Int` received a capability. The interpreter then
+/// stopped inside a checked program with a "check has a hole" message, and the
+/// compiled backend passed the capability's handle as an integer into
+/// arithmetic. `main` may therefore take no parameters or one `System`; other
+/// parameter lists are refused before either engine runs.
+pub fn main_signature_problem(checked: &Checked) -> Option<String> {
+    let function = checked.module.items.iter().find_map(|item| match item {
+        deed_ast::Item::Function(function) if function.sig.name.name == "main" => Some(function),
+        _ => None,
+    })?;
+    let params = &function.sig.params;
+    if params.is_empty() {
+        return None;
+    }
+    if params.len() != 1 {
+        return Some(format!(
+            "`main` takes no parameters or one `System`, and this one takes {}",
+            params.len()
+        ));
+    }
+    let param = &params[0];
+    // The written type, after the checker expanded aliases: a transparent
+    // alias for `System` is `System`, and a user type that merely shares the
+    // name is not. Type arguments are kept as a separate refusal for the
+    // direct spelling -- `System<Int>` does not check -- while an alias may
+    // carry arguments and still expand to `System`.
+    let written = match &param.ty {
+        Some(deed_ast::Type::Named { name, args, .. }) => {
+            args.is_empty()
+                || checked
+                    .resolutions
+                    .resolution(name.span)
+                    .is_some_and(|def| {
+                        matches!(
+                            checked.resolutions.def(def).kind,
+                            DefKind::Type | DefKind::Import
+                        )
+                    })
+        }
+        _ => false,
+    };
+    let is_system = written
+        && checked
+            .resolutions
+            .resolution(param.name.span)
+            .and_then(|def| checked.types.type_of_def(def))
+            .is_some_and(|ty| match ty {
+                deed_typeck::Ty::External { module, name, args } => {
+                    &**module == deed_typeck::PRELUDE_MODULE
+                        && &**name == "System"
+                        && args.is_empty()
+                }
+                _ => false,
+            });
+    if is_system {
+        None
+    } else {
+        Some("`main`'s only parameter must be `System`, and this one is not".to_string())
+    }
+}
+
 /// Runs the whole pipeline over a set of files that see each other.
 ///
 /// Three passes over the list: parse everything, work out what each module
