@@ -292,6 +292,34 @@ const DECISIONS: &[Decision] = &[
         ],
         tokens: Tokens::Kept,
     },
+    Decision {
+        // Trying a call on one line measures children that break over several
+        // lines. Rendering those children consumes the comments inside them,
+        // and laying the call out across lines then rendered them a second
+        // time with the cursor already past the comment.
+        name: "a comment inside a broken call argument stays there",
+        spellings: &[
+            "module a\n\nfn f(xs: List<Int>) -> List<Int> {\n    map(xs, |n: Int| {\n        // keep\n        n + n\n    })\n}\n",
+        ],
+        wants: &[Want::Says("// keep")],
+        tokens: Tokens::Rewritten,
+    },
+    Decision {
+        name: "a comment inside a broken list element stays there",
+        spellings: &[
+            "module a\n\nfn f(xs: List<Int>) -> List<List<Int>> {\n    [{\n        // keep\n        xs\n    }, xs]\n}\n",
+        ],
+        wants: &[Want::Says("// keep")],
+        tokens: Tokens::Rewritten,
+    },
+    Decision {
+        name: "a comment inside a broken struct field stays there",
+        spellings: &[
+            "module a\n\nrecord R {\n    v: List<Int>,\n}\n\nfn f(xs: List<Int>) -> R {\n    R { v: {\n        // keep\n        xs\n    } }\n}\n",
+        ],
+        wants: &[Want::Says("// keep")],
+        tokens: Tokens::Rewritten,
+    },
 ];
 
 // -- the properties --------------------------------------------------------
@@ -432,6 +460,30 @@ fn a_comment_after_an_opening_brace_survives_a_second_pass_in_every_declaration(
             "the comment left the brace's line:\n{once}"
         );
     }
+}
+
+/// A comment-only block nested in singletons decides "does not fit" at every
+/// level, because it always breaks over lines. Measuring a level by rendering
+/// its child and then rendering it again for the broken layout doubles the
+/// work per level, so 24 levels rendered the innermost block millions of
+/// times. The layout is now decided without rendering the subtree, and each
+/// level renders once.
+#[test]
+fn a_comment_inside_deeply_nested_lists_survives_without_rerendering() {
+    let depth = 24;
+    let mut source = String::from("module a\n\nfn f() -> Int {\n    ");
+    for _ in 0..depth {
+        source.push('[');
+    }
+    source.push_str("{ // keep\n}");
+    for _ in 0..depth {
+        source.push(']');
+    }
+    source.push_str("\n}\n");
+
+    let once = fmt(&source);
+    assert!(once.contains("// keep"), "the comment was lost:\n{once}");
+    assert_eq!(fmt(&once), once, "changed on a second pass:\n{once}");
 }
 
 #[test]
